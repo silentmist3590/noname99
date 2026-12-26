@@ -1,5 +1,5 @@
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget // 1. Thêm import này
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.library")
@@ -20,7 +20,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_1_8
     }
 
-    // 2. Thay thế khối kotlinOptions cũ bằng khối kotlin { compilerOptions { ... } } mới
     kotlin {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_1_8)
@@ -29,7 +28,11 @@ android {
 }
 
 dependencies {
-    compileOnly("com.lagradost:cloudstream3:pre-release")
+    // Khai báo đúng configuration mà plugin Cloudstream cung cấp
+    val cloudstream by configurations
+    cloudstream("com.lagradost:cloudstream3:pre-release")
+
+    // Thư viện parse HTML (dùng cho Jsoup)
     implementation("org.jsoup:jsoup:1.17.2")
 }
 
