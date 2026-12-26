@@ -10,7 +10,7 @@ cloudstream {
     description = "EroticMV (eroticmv.com) — VidoRev Base64 HLS/MP4, CF WebView, Proxy/Relay, phụ đề OpenSubtitles/SubDL/Wyzie/SubtitleCat + dịch Groq LLM & AutoSub AI."
     authors = listOf("silentmist3590")
     status = 1
-    version = 3
+    version = 4
     tvTypes = listOf("Movie", "NSFW")
     requiresResources = false
     language = "vi"
