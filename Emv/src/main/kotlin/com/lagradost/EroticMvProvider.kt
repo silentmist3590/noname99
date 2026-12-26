@@ -718,8 +718,8 @@ class EroticMvProvider : MainAPI() {
         if (cleaned.startsWith("//")) {
             return "https:$cleaned"
         }
-        val b64Match = Regex("""^(aHR0[A-Za-z0-9+/=_-]+)(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped: find(stripped))
-            ?: Regex("""^([A-Za-z0-9+/]{24,}={0,2})(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped: find(stripped))
+        val b64Match = Regex("""^(aHR0[A-Za-z0-9+/=_-]+)(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped)
+            ?: Regex("""^([A-Za-z0-9+/]{24,}={0,2})(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped)
         if (b64Match != null) {
             var token = b64Match.groupValues[1].replace('-', '+').replace('_', '/')
             while (token.length % 4 != 0) token += "="
