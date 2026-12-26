@@ -1489,6 +1489,7 @@ class EroticMvProvider : MainAPI() {
                     if (isM3u8) firstHls.compareAndSet(null, u to finalHdrs)
                     EmvLog.logAndCopy("Stream OK", "${cand.label} -> $added luồng ($u)")
                 }
+                }
         }
 
         // 7. Thử embed nếu trang có iframe ngoài hoặc chưa bắt được link trực tiếp
