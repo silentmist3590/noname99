@@ -1,9 +1,12 @@
 package com.lagradost.fullxcinema
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import org.jsoup.nodes.Element
 import org.json.JSONObject
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.net.URLEncoder
 
 class FullXCinemaProvider : MainAPI() {
     override var mainUrl = "https://www.fullxcinema.cc"
@@ -12,9 +15,6 @@ class FullXCinemaProvider : MainAPI() {
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie)
 
-    // Thay bằng API key TMDB của bạn (miễn phí)
-    private val tmdbApiKey = "c3d997893bf55c01f39f821b53781547"
-
     private val browserHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -22,11 +22,32 @@ class FullXCinemaProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
+    private val posterHeaders = mapOf(
+        "User-Agent" to browserHeaders["User-Agent"]!!,
+        "Referer" to "$mainUrl/",
+        "Accept" to "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+    )
+
+    // Hàm tải HTML có xử lý Cloudflare challenge
+    private suspend fun getDocument(url: String): Document {
+        val response = app.get(url, headers = browserHeaders)
+        val body = response.text
+        return if (response.code == 403 || body.contains("Just a moment", ignoreCase = true)) {
+            app.get(url, headers = browserHeaders, interceptor = CloudflareKiller()).document
+        } else {
+            response.document
+        }
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         val url = if (page <= 1) "$mainUrl/movies" else "$mainUrl/movies?page=$page"
-        val document = app.get(url, headers = browserHeaders).document
+        val document = getDocument(url)
 
-        val items = document.select("a[href*=/movie/]").mapNotNull { it.toSearchResponse() }
+        // Bản đồ poster từ __NEXT_DATA__ (nếu trang dùng Next.js)
+        val nextDataPosters = extractPostersFromNextData(document)
+
+        val items = document.select("a[href*=/movie/]")
+            .mapNotNull { it.toSearchResponse(nextDataPosters) }
             .distinctBy { it.url }
 
         val homePageList = HomePageList(
@@ -38,69 +59,141 @@ class FullXCinemaProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/movies"
-        val document = app.get(url, headers = browserHeaders).document
-        return document.select("a[href*=/movie/]").mapNotNull { it.toSearchResponse() }
+        val document = getDocument("$mainUrl/movies")
+        val nextDataPosters = extractPostersFromNextData(document)
+
+        return document.select("a[href*=/movie/]")
+            .mapNotNull { it.toSearchResponse(nextDataPosters) }
             .filter { it.name.contains(query, ignoreCase = true) }
             .distinctBy { it.url }
     }
 
-    private fun Element.toSearchResponse(): SearchResponse? {
+    private fun Element.toSearchResponse(nextDataPosters: Map<String, String>): SearchResponse? {
         val href = attr("href").takeIf { it.isNotBlank() } ?: return null
+        val fullUrl = if (href.startsWith("http")) href else "$mainUrl$href"
+
+        // Lấy tên phim từ text của thẻ <a>, title hoặc img alt
         val title = text().trim().takeIf { it.isNotBlank() }
             ?: attr("title").trim().takeIf { it.isNotBlank() }
-            ?: return null
-        val fullUrl = if (href.startsWith("http")) href else "$mainUrl$href"
+            ?: selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+            ?: fullUrl.substringAfterLast("/").replace("-", " ")
+
+        // Tìm poster: ưu tiên từ DOM (img trong thẻ a, hoặc thẻ cha/anh em), sau đó từ __NEXT_DATA__
+        val posterUrl = extractPosterFromElement(this)
+            ?: nextDataPosters[href]
+            ?: nextDataPosters[fullUrl]
 
         return newMovieSearchResponse(
             name = title,
             url = fullUrl,
             type = TvType.Movie
         ) {
-            // posterUrl sẽ được lấy trong load() hoặc có thể gán tạm ở đây nếu có
-            posterUrl = null
+            this.posterUrl = posterUrl
+            this.posterHeaders = posterHeaders
         }
     }
 
-    // SỬA LỖI "Error loading": trả về LoadResponse hợp lệ thay vì null
-    override suspend fun load(url: String): LoadResponse? {
-        // Trích xuất tên phim từ URL hoặc tải trang chi tiết để lấy tiêu đề
-        val slug = url.substringAfterLast("/")
-        val titleFromUrl = slug.replace("-", " ")
-            .replace("full movie pelicula completa", "", ignoreCase = true)
-            .trim()
+    // Tìm ảnh poster trong chính thẻ <a> hoặc khối card chứa nó
+    private fun extractPosterFromElement(anchor: Element): String? {
+        val img = anchor.selectFirst("img")
+            ?: anchor.parent()?.selectFirst("img")
+            ?: anchor.closest("div, article, li")?.selectFirst("img")
 
-        // Lấy poster từ TMDB dựa trên tên phim
-        val posterUrl = fetchPosterFromTmdb(titleFromUrl)
+        val rawSrc = img?.let {
+            it.attr("src").takeIf { s -> s.isNotBlank() && !s.startsWith("data:") }
+                ?: it.attr("data-src").takeIf { s -> s.isNotBlank() }
+                ?: it.attr("data-lazy-src").takeIf { s -> s.isNotBlank() }
+                ?: it.attr("srcset").substringBefore(" ").takeIf { s -> s.isNotBlank() }
+        }
+
+        if (!rawSrc.isNullOrBlank()) {
+            return if (rawSrc.startsWith("http")) rawSrc else "$mainUrl$rawSrc"
+        }
+
+        // Thử tìm background-image trong style của thẻ cha
+        val style = anchor.attr("style") + " " + (anchor.parent()?.attr("style") ?: "")
+        val bgMatch = Regex("""url\(['"]?(.*?)['"]?\)""").find(style)
+        val bgUrl = bgMatch?.groupValues?.getOrNull(1)
+        if (!bgUrl.isNullOrBlank()) {
+            return if (bgUrl.startsWith("http")) bgUrl else "$mainUrl$bgUrl"
+        }
+        return null
+    }
+
+    // Parse __NEXT_DATA__ để lấy map url phim -> poster (nếu có)
+    private fun extractPostersFromNextData(document: Document): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        val script = document.selectFirst("script#__NEXT_DATA__")?.data() ?: return result
+        try {
+            val json = JSONObject(script)
+            findPostersRecursively(json, result)
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    private fun findPostersRecursively(obj: Any?, result: MutableMap<String, String>) {
+        when (obj) {
+            is JSONObject -> {
+                val slug = obj.optString("slug").takeIf { it.isNotBlank() }
+                    ?: obj.optString("url").takeIf { it.isNotBlank() }
+                val poster = obj.optString("poster_path").takeIf { it.isNotBlank() }
+                    ?: obj.optString("poster").takeIf { it.isNotBlank() }
+                    ?: obj.optString("posterUrl").takeIf { it.isNotBlank() }
+                    ?: obj.optString("image").takeIf { it.isNotBlank() }
+                    ?: obj.optString("backdrop_path").takeIf { it.isNotBlank() }
+
+                if (slug != null && poster != null) {
+                    val fullPoster = when {
+                        poster.startsWith("http") -> poster
+                        poster.startsWith("/") -> "https://image.tmdb.org/t/p/w500$poster"
+                        else -> "$mainUrl/$poster"
+                    }
+                    result[slug] = fullPoster
+                    result["$mainUrl$slug"] = fullPoster
+                    result["$mainUrl/movie/$slug"] = fullPoster
+                }
+                for (key in obj.keys()) {
+                    findPostersRecursively(obj.get(key), result)
+                }
+            }
+            is org.json.JSONArray -> {
+                for (i in 0 until obj.length()) {
+                    findPostersRecursively(obj.get(i), result)
+                }
+            }
+        }
+    }
+
+    // Sửa lỗi "Error loading": trả về LoadResponse hợp lệ + lấy poster/plot từ trang chi tiết
+    override suspend fun load(url: String): LoadResponse? {
+        val document = getDocument(url)
+
+        val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.title().substringBefore(" - ").trim().takeIf { it.isNotBlank() }
+            ?: url.substringAfterLast("/").replace("-", " ")
+
+        val posterUrl = document.selectFirst("meta[property=og:image]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[name=twitter:image]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("div.poster img, article img, main img")?.let { img ->
+                val s = img.attr("src").takeIf { it.isNotBlank() }
+                    ?: img.attr("data-src").takeIf { it.isNotBlank() }
+                s?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
+            }
+
+        val plot = document.selectFirst("meta[name=description]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
 
         return newMovieLoadResponse(
-            name = titleFromUrl,
+            name = title,
             url = url,
             type = TvType.Movie,
             dataUrl = url
         ) {
             this.posterUrl = posterUrl
-            this.plot = "Movie from FullXCinema"
-        }
-    }
-
-    // Hàm phụ: gọi TMDB API để lấy URL poster
-    private suspend fun fetchPosterFromTmdb(title: String): String? {
-        if (tmdbApiKey == "YOUR_TMDB_API_KEY") return null // Chưa cấu hình key
-        val query = java.net.URLEncoder.encode(title, "UTF-8")
-        val apiUrl = "https://api.themoviedb.org/3/search/movie?api_key=$tmdbApiKey&query=$query"
-        return try {
-            val response = app.get(apiUrl).text
-            val json = JSONObject(response)
-            val results = json.getJSONArray("results")
-            if (results.length() > 0) {
-                val posterPath = results.getJSONObject(0).optString("poster_path", "")
-                if (posterPath.isNotEmpty()) {
-                    "https://image.tmdb.org/t/p/w500$posterPath"
-                } else null
-            } else null
-        } catch (e: Exception) {
-            null
+            this.posterHeaders = posterHeaders
+            this.plot = plot ?: "Phim từ FullXCinema (không hỗ trợ phát video trực tiếp)"
         }
     }
 
@@ -110,7 +203,7 @@ class FullXCinemaProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Không hỗ trợ phát video (trang yêu cầu đăng ký tài khoản)
+        // Không hỗ trợ phát video do trang yêu cầu đăng ký tài khoản
         return false
     }
 }
