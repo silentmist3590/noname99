@@ -40,6 +40,7 @@ cloudstream {
     description = "FullXCinema – chỉ lấy danh sách phim (không phát video)"
     language = "en"
     status = 1
+    version = 2
     tvTypes = listOf("Movie")
     iconUrl = "https://www.google.com/s2/favicons?domain=fullxcinema.cc&sz=%size%"
 }
