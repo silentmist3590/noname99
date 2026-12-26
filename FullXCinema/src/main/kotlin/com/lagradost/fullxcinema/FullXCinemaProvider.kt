@@ -1,7 +1,7 @@
 package com.lagradost.fullxcinema
 
 import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.utils.CloudflareKiller
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import org.json.JSONObject
 import org.jsoup.nodes.Document
@@ -28,12 +28,22 @@ class FullXCinemaProvider : MainAPI() {
         "Accept" to "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     )
 
-    // Hàm tải HTML có xử lý Cloudflare challenge
+    // Hàm tải HTML có xử lý Cloudflare bằng WebViewResolver (thay cho CloudflareKiller)
     private suspend fun getDocument(url: String): Document {
         val response = app.get(url, headers = browserHeaders)
         val body = response.text
         return if (response.code == 403 || body.contains("Just a moment", ignoreCase = true)) {
-            app.get(url, headers = browserHeaders, interceptor = CloudflareKiller()).document
+            // Dùng WebViewResolver để giải quyết thách thức Cloudflare
+            // WebViewResolver sẽ mở WebView, chờ JS challenge, và trả về request đã có cookie
+            val resolved = WebViewResolver(
+                regex: Regex = Regex(".*"),
+                // Không cần scriptCallback vì chỉ cần cookie
+            ).resolveUsingWebView(
+                requestCreator = { app.get(url, headers = browserHeaders) }
+            )
+            // Sau khi WebView giải quyết, cookie cf_clearance đã được lưu vào CookieManager
+            // Thực hiện lại request với cookie hiện có
+            app.get(url, headers = browserHeaders).document
         } else {
             response.document
         }
@@ -43,7 +53,6 @@ class FullXCinemaProvider : MainAPI() {
         val url = if (page <= 1) "$mainUrl/movies" else "$mainUrl/movies?page=$page"
         val document = getDocument(url)
 
-        // Bản đồ poster từ __NEXT_DATA__ (nếu trang dùng Next.js)
         val nextDataPosters = extractPostersFromNextData(document)
 
         val items = document.select("a[href*=/movie/]")
@@ -72,13 +81,11 @@ class FullXCinemaProvider : MainAPI() {
         val href = attr("href").takeIf { it.isNotBlank() } ?: return null
         val fullUrl = if (href.startsWith("http")) href else "$mainUrl$href"
 
-        // Lấy tên phim từ text của thẻ <a>, title hoặc img alt
         val title = text().trim().takeIf { it.isNotBlank() }
             ?: attr("title").trim().takeIf { it.isNotBlank() }
             ?: selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
             ?: fullUrl.substringAfterLast("/").replace("-", " ")
 
-        // Tìm poster: ưu tiên từ DOM (img trong thẻ a, hoặc thẻ cha/anh em), sau đó từ __NEXT_DATA__
         val posterUrl = extractPosterFromElement(this)
             ?: nextDataPosters[href]
             ?: nextDataPosters[fullUrl]
@@ -93,7 +100,6 @@ class FullXCinemaProvider : MainAPI() {
         }
     }
 
-    // Tìm ảnh poster trong chính thẻ <a> hoặc khối card chứa nó
     private fun extractPosterFromElement(anchor: Element): String? {
         val img = anchor.selectFirst("img")
             ?: anchor.parent()?.selectFirst("img")
@@ -110,7 +116,6 @@ class FullXCinemaProvider : MainAPI() {
             return if (rawSrc.startsWith("http")) rawSrc else "$mainUrl$rawSrc"
         }
 
-        // Thử tìm background-image trong style của thẻ cha
         val style = anchor.attr("style") + " " + (anchor.parent()?.attr("style") ?: "")
         val bgMatch = Regex("""url\(['"]?(.*?)['"]?\)""").find(style)
         val bgUrl = bgMatch?.groupValues?.getOrNull(1)
@@ -120,7 +125,6 @@ class FullXCinemaProvider : MainAPI() {
         return null
     }
 
-    // Parse __NEXT_DATA__ để lấy map url phim -> poster (nếu có)
     private fun extractPostersFromNextData(document: Document): Map<String, String> {
         val result = mutableMapOf<String, String>()
         val script = document.selectFirst("script#__NEXT_DATA__")?.data() ?: return result
@@ -165,7 +169,6 @@ class FullXCinemaProvider : MainAPI() {
         }
     }
 
-    // Sửa lỗi "Error loading": trả về LoadResponse hợp lệ + lấy poster/plot từ trang chi tiết
     override suspend fun load(url: String): LoadResponse? {
         val document = getDocument(url)
 
