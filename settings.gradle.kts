@@ -5,6 +5,7 @@ include(":Krx18")
 include(":Moviecat3")
 include(":Cat3movie")
 include(":Clubcat3")
+include(":FullXCinema")
 
 
 pluginManagement {
