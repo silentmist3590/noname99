@@ -1,4 +1,5 @@
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget // 1. Thêm import này
 
 plugins {
     id("com.android.library")
@@ -19,13 +20,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_1_8
     }
 
-    kotlinOptions {
-        jvmTarget = "1.8"
+    // 2. Thay thế khối kotlinOptions cũ bằng khối kotlin { compilerOptions { ... } } mới
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_1_8)
+        }
     }
 }
 
 dependencies {
-    // Cloudstream stub – phiên bản pre-release tương thích 4.5.2
     compileOnly("com.lagradost:cloudstream3:pre-release")
     implementation("org.jsoup:jsoup:1.17.2")
 }
@@ -33,8 +36,7 @@ dependencies {
 cloudstream {
     description = "FullXCinema – chỉ lấy danh sách phim (không phát video)"
     language = "en"
-    status = 1 // 1 = OK (theo CloudstreamExtension)[reference:2]
+    status = 1
     tvTypes = listOf("Movie")
-    version = 1
     iconUrl = "https://www.google.com/s2/favicons?domain=fullxcinema.cc&sz=%size%"
 }
