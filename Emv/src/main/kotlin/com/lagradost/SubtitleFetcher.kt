@@ -88,7 +88,7 @@ object SubtitleFetcher {
     private data class ResolvedMeta(val imdbId: String?, val tmdbId: String?, val title: String?, val year: Int?)
 
     suspend fun fetch(q: Query, cb: (SubtitleFile) -> Unit): Int = withContext(Dispatchers.IO) {
-        val pool: ExecutorService = Executors.newFixedThreadPool(8)
+        val pool: ExecutorService = Executors.newFixedThreadPool(10)
         val seen = HashSet<String>()
         try {
             val resolved = resolveMeta(q)
@@ -103,11 +103,19 @@ object SubtitleFetcher {
                 tasks.add(pool.submit(Callable { fromOpenSubtitlesQuota(resolved, q.season, q.episode, q.isSeries, code, os3, TARGET_OS_FOREIGN) }))
             }
             tasks.add(pool.submit(Callable { fromSubDlQuota(resolved, q.season, q.episode, q.isSeries) }))
-            tasks.add(pool.submit(Callable { fromWyzieQuota(resolved, q.season, q.episode, q.isSeries) }))
+            for ((lang, quota) in listOf(
+                "vi" to TARGET_WZ_VI,
+                "en" to TARGET_WZ_EN,
+                "ko" to TARGET_WZ_FOREIGN,
+                "ja" to TARGET_WZ_FOREIGN,
+                "zh" to TARGET_WZ_FOREIGN
+            )) {
+                tasks.add(pool.submit(Callable { fromWyzieLang(resolved, q.season, q.episode, q.isSeries, lang, quota) }))
+            }
             tasks.add(pool.submit(Callable { fromSubtitleCatQuota(resolved, q.season, q.episode, q.isSeries) }))
 
-            val merged = ArrayList<SubCandidate>(18)
-            val deadline = System.currentTimeMillis() + 10_500L
+            val merged = ArrayList<SubCandidate>(20)
+            val deadline = System.currentTimeMillis() + 18_000L
             for (f in tasks) {
                 val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(350L)
                 runCatching { f.get(rem, TimeUnit.MILLISECONDS) }.getOrNull()?.let { merged.addAll(it) }
@@ -486,33 +494,37 @@ object SubtitleFetcher {
             }.sortedByDescending { it.first }.map { it.second }.toList()
     }
 
-    private fun fromWyzieQuota(meta: ResolvedMeta, season: Int?, episode: Int?, isSeries: Boolean): List<SubCandidate> {
-        val out = ArrayList<SubCandidate>()
+    private fun fromWyzieLang(
+        meta: ResolvedMeta,
+        season: Int?,
+        episode: Int?,
+        isSeries: Boolean,
+        lang: String,
+        quota: Int
+    ): List<SubCandidate> {
+        val out = ArrayList<SubCandidate>(quota)
         val apiKey = WYZIE_API_KEY.trim()
         if (apiKey.isBlank() || apiKey.startsWith("YOUR_")) return out
         val id = meta.imdbId?.takeIf { it.startsWith("tt") } ?: meta.tmdbId ?: return out
-        val targets = listOf("vi" to TARGET_WZ_VI, "en" to TARGET_WZ_EN, "ko" to TARGET_WZ_FOREIGN, "ja" to TARGET_WZ_FOREIGN, "zh" to TARGET_WZ_FOREIGN)
-        for ((lang, quota) in targets) {
-            val params = StringBuilder("id=$id&language=$lang&key=${URLEncoder.encode(apiKey, "UTF-8")}")
-            if (isSeries && season != null && episode != null) params.append("&season=$season&episode=$episode")
-            val body = httpGetText("https://sub.wyzie.io/search?$params", mapOf("User-Agent" to BROWSER_UA, "Accept" to "application/json")) ?: continue
-            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
-            var count = 0
-            for (i in 0 until arr.length()) {
-                if (count >= quota) break
-                val o = arr.optJSONObject(i) ?: continue
-                val rawUrl = o.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
-                val bytes = httpGetBytes(rawUrl, mapOf("User-Agent" to BROWSER_UA)) ?: continue
-                val text = decodeTextBytes(bytes)
-                if (!looksLikeSubtitle(text)) continue
-                val ext = detectExt(text, o.optString("format").ifBlank { rawUrl })
-                val hosted = LocalSubServer.publish("wz_${lang}_${subSeq.incrementAndGet()}.$ext", text.toByteArray(Charsets.UTF_8))
-                count++
-                val score = when (lang) { "vi" -> 155 - count; "en" -> 100 - count; else -> 75 - count }
-                out.add(SubCandidate(lang, "${langLabel(lang)} #$count [Wyzie]", hosted, score))
-            }
+        val params = StringBuilder("id=$id&language=$lang&key=${URLEncoder.encode(apiKey, "UTF-8")}")
+        if (isSeries && season != null && episode != null) params.append("&season=$season&episode=$episode")
+        val body = httpGetText("https://sub.wyzie.io/search?$params", mapOf("User-Agent" to BROWSER_UA, "Accept" to "application/json")) ?: return out
+        val arr = runCatching { JSONArray(body) }.getOrNull() ?: return out
+        var count = 0
+        for (i in 0 until arr.length()) {
+            if (count >= quota) break
+            val o = arr.optJSONObject(i) ?: continue
+            val rawUrl = o.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+            val bytes = httpGetBytes(rawUrl, mapOf("User-Agent" to BROWSER_UA)) ?: continue
+            val text = decodeTextBytes(bytes)
+            if (!looksLikeSubtitle(text)) continue
+            val ext = detectExt(text, o.optString("format").ifBlank { rawUrl })
+            val hosted = LocalSubServer.publish("wz_${lang}_${subSeq.incrementAndGet()}.$ext", text.toByteArray(Charsets.UTF_8))
+            count++
+            val score = when (lang) { "vi" -> 155 - count; "en" -> 100 - count; else -> 75 - count }
+            out.add(SubCandidate(lang, "${langLabel(lang)} #$count [Wyzie]", hosted, score))
         }
-        EmvLog.log("Subs", "Wyzie trả ${out.size} phụ đề")
+        if (out.isNotEmpty()) EmvLog.log("Subs", "Wyzie [$lang] trả ${out.size} phụ đề")
         return out
     }
 
