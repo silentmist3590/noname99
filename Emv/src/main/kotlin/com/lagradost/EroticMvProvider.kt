@@ -772,7 +772,11 @@ class EroticMvProvider : MainAPI() {
         val plot = doc.selectFirst("meta[property=og:description]")?.attr("content")?.takeIf { it.isNotBlank() }
             ?: doc.selectFirst(".entry-content p, .post-content p")?.text()
         val year = extractYearFromTitle(title)
-        val imdbId = Regex("""tt\d{6,9}""").find(doc.html())?.value ?: ""
+        val cleanMetaHtml = doc.clone().apply {
+            select("aside, footer, nav, script, style, .related, .related-posts, .widget").remove()
+        }.html()
+        val imdbId = Regex("""tt\d{6,9}""").find(cleanMetaHtml)?.value ?: ""
+        val tmdbId = Regex("""themoviedb\.org/movie/(\d+)""").find(cleanMetaHtml)?.groupValues?.get(1) ?: ""
         val tags = doc.select("a.category-item, a[rel=tag], .entry-categories a")
             .map { it.text().trim() }
             .filter { it.isNotBlank() }
@@ -784,6 +788,7 @@ class EroticMvProvider : MainAPI() {
             put("title", title)
             put("year", year ?: 0)
             put("imdbId", imdbId)
+            put("tmdbId", tmdbId)
         }.toString()
 
         return newMovieLoadResponse(title, fullUrl, TvType.NSFW, payload) {
@@ -1329,17 +1334,26 @@ class EroticMvProvider : MainAPI() {
                     ?: doc.title()
             )
         val year = meta?.optInt("year", 0)?.takeIf { it > 1900 } ?: extractYearFromTitle(pageTitle)
+        val cleanMetaHtml = doc.clone().apply {
+            select("aside, footer, nav, script, style, .related, .related-posts, .widget").remove()
+        }.html()
         val imdbId = meta?.optString("imdbId", "")?.takeIf { it.startsWith("tt") }
-            ?: Regex("""tt\d{6,9}""").find(htmlText)?.value
+            ?: Regex("""tt\d{6,9}""").find(cleanMetaHtml)?.value
             ?: ""
+        val tmdbId = meta?.optString("tmdbId", "")?.takeIf { it.isNotBlank() }
+            ?: Regex("""themoviedb\.org/movie/(\d+)""").find(cleanMetaHtml)?.groupValues?.get(1)
 
-        // 1. Tự động nạp 02 phụ đề Việt + 01 phụ đề Anh từ OpenSubtitles & SubDL
+        // 1. Phụ đề song song: OpenSubtitles + SubDL + Wyzie + SubtitleCat (+ Groq LLM / GTX fallback)
         val cleanSubTitle = subtitleQueryTitle(pageTitle)
         val subCount = runCatching {
-            EmvSubs.fetchExact(imdbId, cleanSubTitle, year, subtitleCallback)
+            kotlinx.coroutines.withTimeoutOrNull(22_000L) {
+                EmvSubs.fetchExact(imdbId, cleanSubTitle, year, subtitleCallback, tmdbId = tmdbId)
+            } ?: 0
         }.onFailure {
             EmvLog.logAndCopy("SubErr", it.message ?: "subtitle error")
         }.getOrDefault(0)
+        val embeddedSubs = AtomicInteger(0)
+        val firstHls = java.util.concurrent.atomic.AtomicReference<Pair<String, Map<String, String>>?>(null)
 
         val linkLock = Any()
         val seenUrls = Collections.synchronizedSet(HashSet<String>())
@@ -1408,6 +1422,7 @@ class EroticMvProvider : MainAPI() {
             if ((kind.isBlank() || kind in listOf("subtitles", "captions")) && !src.contains("thumb", true) && !src.contains("sprite", true)) {
                 val lbl = tr.attr("label").ifBlank { tr.attr("srclang").ifBlank { "Site Sub" } }
                 subtitleCallback.invoke(SubtitleFile("EroticMV • $lbl", src))
+                                        embeddedSubs.incrementAndGet()
             }
         }
         for (m in Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|mkv|webm)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE).findAll(unescaped)) {
@@ -1471,9 +1486,9 @@ class EroticMvProvider : MainAPI() {
                 )
                 if (added > 0) {
                     totalLinks.addAndGet(added)
+                    if (isM3u8) firstHls.compareAndSet(null, u to finalHdrs)
                     EmvLog.logAndCopy("Stream OK", "${cand.label} -> $added luồng ($u)")
                 }
-            }
         }
 
         // 7. Thử embed nếu trang có iframe ngoài hoặc chưa bắt được link trực tiếp
@@ -1494,6 +1509,9 @@ class EroticMvProvider : MainAPI() {
                         callback
                     )
                     totalLinks.addAndGet(added)
+                    if (added > 0 && sniffed.linkType == ExtractorLinkType.M3U8) {
+                        firstHls.compareAndSet(null, sniffed.url to sniffed.headers.ifEmpty { streamHeaders })
+                    }
                 }
             } else {
                 embedQueue.amap { (lbl, embUrl) ->
@@ -1524,12 +1542,35 @@ class EroticMvProvider : MainAPI() {
                                 callback
                             )
                             totalLinks.addAndGet(added)
+                            if (added > 0 && sniffed.linkType == ExtractorLinkType.M3U8) {
+                                firstHls.compareAndSet(null, sniffed.url to sniffed.headers.ifEmpty { streamHeaders })
+                            }
                         }
                     }
                 }
             }
         }
-
+try {
+            val ctx = AutoSub.appContext ?: EmvPrefs.getAppContext()
+            val hls = firstHls.get()
+            val totalSubsFound = subCount + embeddedSubs.get()
+            EmvLog.log("AutoSub", "ctx=${ctx != null} url=${hls != null} onlineSubs=$totalSubsFound groq=${AutoSub.enabled()}")
+            if (ctx != null && hls != null) {
+                val key = pageUrl.substringBefore("?").trimEnd('/').substringAfterLast('/')
+                    .replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "emv_movie" }
+                AutoSub.cached(ctx, key).forEach { (code, label, bytes) ->
+                    val u = LocalSubServer.publish("${key}_$code.srt", bytes)
+                    subtitleCallback.invoke(SubtitleFile(label, u))
+                }
+                if (!AutoSub.isDone(ctx, key) &&
+                    (AutoSub.ALWAYS_GENERATE || AutoSub.wasStarted(ctx, key) || totalSubsFound == 0)
+                ) {
+                    AutoSub.start(ctx, key, pageTitle, hls.first, hls.second)
+                }
+            }
+        } catch (t: Throwable) {
+            EmvLog.log("AutoSub", "khoi dong loi: ${t.message}")
+        }
         val count = totalLinks.get()
         EmvLog.logAndCopy(
             if (count > 0) "Done" else "Failed",
