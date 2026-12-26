@@ -27,18 +27,11 @@ class FullXCinemaProvider : MainAPI() {
         "Accept" to "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     )
 
-    // Hàm tải HTML: dùng WebViewResolver như một Interceptor khi gặp thách thức Cloudflare
     private suspend fun getDocument(url: String): Document {
         val response = app.get(url, headers = browserHeaders)
         val body = response.text
         return if (response.code == 403 || body.contains("Just a moment", ignoreCase = true)) {
-            // Sử dụng WebViewResolver như một interceptor để giải quyết JS challenge
-            // Regex(".*") đảm bảo nó áp dụng cho mọi URL trong phiên WebView
-            app.get(
-                url,
-                headers = browserHeaders,
-                interceptor = WebViewResolver(Regex(".*"))
-            ).document
+            app.get(url, headers = browserHeaders, interceptor = WebViewResolver(Regex(".*"))).document
         } else {
             response.document
         }
@@ -47,12 +40,26 @@ class FullXCinemaProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         val url = if (page <= 1) "$mainUrl/movies" else "$mainUrl/movies?page=$page"
         val document = getDocument(url)
-
         val nextDataPosters = extractPostersFromNextData(document)
 
         val items = document.select("a[href*=/movie/]")
             .mapNotNull { it.toSearchResponse(nextDataPosters) }
             .distinctBy { it.url }
+            .toMutableList()
+
+        // Fallback: với tối đa 8 mục thiếu poster, tải trang chi tiết để lấy og:image
+        var fallbackCount = 0
+        for (i in items.indices) {
+            if (items[i].posterUrl == null && fallbackCount < 8) {
+                fallbackCount++
+                val detailDoc = try { getDocument(items[i].url) } catch (_: Exception) { null }
+                val ogImage = detailDoc?.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                if (ogImage != null) {
+                    items[i] = items[i].copy(posterUrl = ogImage)
+                }
+            }
+        }
 
         val homePageList = HomePageList(
             name = "Movies",
@@ -100,22 +107,35 @@ class FullXCinemaProvider : MainAPI() {
             ?: anchor.parent()?.selectFirst("img")
             ?: anchor.closest("div, article, li")?.selectFirst("img")
 
+        // 1. Ưu tiên src thật (không phải data:)
         val rawSrc = img?.let {
             it.attr("src").takeIf { s -> s.isNotBlank() && !s.startsWith("data:") }
                 ?: it.attr("data-src").takeIf { s -> s.isNotBlank() }
                 ?: it.attr("data-lazy-src").takeIf { s -> s.isNotBlank() }
-                ?: it.attr("srcset").substringBefore(" ").takeIf { s -> s.isNotBlank() }
+                ?: it.attr("data-original").takeIf { s -> s.isNotBlank() }
         }
 
-        if (!rawSrc.isNullOrBlank()) {
-            return if (rawSrc.startsWith("http")) rawSrc else "$mainUrl$rawSrc"
+        // 2. Đọc srcset (lấy URL đầu tiên)
+        val srcset = img?.attr("srcset")?.takeIf { it.isNotBlank() }
+        val srcsetUrl = srcset?.substringBefore(" ")?.takeIf { it.isNotBlank() }
+
+        val chosen = rawSrc ?: srcsetUrl
+        if (!chosen.isNullOrBlank()) {
+            return if (chosen.startsWith("http")) chosen else "$mainUrl$chosen"
         }
 
-        val style = anchor.attr("style") + " " + (anchor.parent()?.attr("style") ?: "")
-        val bgMatch = Regex("""url\(['"]?(.*?)['"]?\)""").find(style)
-        val bgUrl = bgMatch?.groupValues?.getOrNull(1)
-        if (!bgUrl.isNullOrBlank()) {
-            return if (bgUrl.startsWith("http")) bgUrl else "$mainUrl$bgUrl"
+        // 3. Đọc background-image trong style của thẻ a, cha, hoặc chính img
+        val styleSources = listOf(
+            anchor.attr("style"),
+            anchor.parent()?.attr("style") ?: "",
+            img?.attr("style") ?: ""
+        )
+        for (style in styleSources) {
+            val match = Regex("""url\(['"]?(.*?)['"]?\)""").find(style)
+            val bgUrl = match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            if (bgUrl != null) {
+                return if (bgUrl.startsWith("http")) bgUrl else "$mainUrl$bgUrl"
+            }
         }
         return null
     }
@@ -134,13 +154,19 @@ class FullXCinemaProvider : MainAPI() {
     private fun findPostersRecursively(obj: Any?, result: MutableMap<String, String>) {
         when (obj) {
             is JSONObject -> {
+                // Tìm URL phim (slug, url, link)
                 val slug = obj.optString("slug").takeIf { it.isNotBlank() }
                     ?: obj.optString("url").takeIf { it.isNotBlank() }
+                    ?: obj.optString("link").takeIf { it.isNotBlank() }
+
+                // Tìm mọi trường có thể là ảnh
                 val poster = obj.optString("poster_path").takeIf { it.isNotBlank() }
                     ?: obj.optString("poster").takeIf { it.isNotBlank() }
                     ?: obj.optString("posterUrl").takeIf { it.isNotBlank() }
                     ?: obj.optString("image").takeIf { it.isNotBlank() }
                     ?: obj.optString("backdrop_path").takeIf { it.isNotBlank() }
+                    ?: obj.optString("thumbnail").takeIf { it.isNotBlank() }
+                    ?: obj.optString("cover").takeIf { it.isNotBlank() }
 
                 if (slug != null && poster != null) {
                     val fullPoster = when {
@@ -152,6 +178,8 @@ class FullXCinemaProvider : MainAPI() {
                     result["$mainUrl$slug"] = fullPoster
                     result["$mainUrl/movie/$slug"] = fullPoster
                 }
+
+                // Tiếp tục duyệt sâu
                 for (key in obj.keys()) {
                     findPostersRecursively(obj.get(key), result)
                 }
