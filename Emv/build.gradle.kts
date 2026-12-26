@@ -1,21 +1,59 @@
-version = 2
+import java.util.Properties
+
+plugins {
+    id("com.android.library")
+    kotlin("android")
+    id("com.lagradost.cloudstream3.gradle")
+}
 
 cloudstream {
-    description = "EroticMV (eroticmv.com) — trích xuất trực tiếp VidoRev Base64 HLS/MP4, WebView vượt Cloudflare 403, Proxy/Relay, ClipboardLogger và tự động nạp 02 VI + 01 EN từ OpenSubtitles & SubDL. Nội dung 18+."
+    description = "EroticMV (eroticmv.com) — VidoRev Base64 HLS/MP4, CF WebView, Proxy/Relay, phụ đề OpenSubtitles/SubDL/Wyzie/SubtitleCat + dịch Groq LLM & AutoSub AI."
     authors = listOf("silentmist3590")
-
-    /**
-     * Status int:
-     * 0: Down | 1: Ok | 2: Slow | 3: Beta only
-     */
     status = 1
-
+    version = 3
     tvTypes = listOf("Movie", "NSFW")
     requiresResources = false
     language = "vi"
     iconUrl = "https://www.google.com/s2/favicons?domain=eroticmv.com&sz=%size%"
 }
 
+fun secret(name: String): String {
+    System.getenv(name)?.let { if (it.isNotBlank()) return it }
+    val localProps = Properties()
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { localProps.load(it) }
+    return localProps.getProperty(name, "")
+}
+
 android {
-    namespace = "com.lagradost"
+    namespace = "com.lagradost.emv"
+    compileSdk = 35
+    defaultConfig {
+        minSdk = 21
+        buildConfigField("String", "GROQ_API_KEY", "\"${secret("GROQ_API_KEY")}\"")
+        buildConfigField("String", "OPENSUBTITLES_API_KEY", "\"${secret("OPENSUBTITLES_API_KEY")}\"")
+        buildConfigField("String", "SUBDL_API_KEY", "\"${secret("SUBDL_API_KEY")}\"")
+        buildConfigField("String", "WYZIE_API_KEY", "\"${secret("WYZIE_API_KEY")}\"")
+        buildConfigField("String", "TMDB_API_KEY", "\"${secret("TMDB_API_KEY")}\"")
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
+    }
+}
+
+dependencies {
+    compileOnly("com.github.recloudstream:cloudstream:-SNAPSHOT")
+    implementation("org.jsoup:jsoup:1.17.2")
+    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
