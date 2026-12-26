@@ -56,7 +56,7 @@ class FullXCinemaProvider : MainAPI() {
                 val ogImage = detailDoc?.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
                     ?.takeIf { it.isNotBlank() }
                 if (ogImage != null) {
-                    items[i] = items[i].copy(posterUrl = ogImage)
+                    items[i].posterUrl = ogImage
                 }
             }
         }
@@ -107,7 +107,6 @@ class FullXCinemaProvider : MainAPI() {
             ?: anchor.parent()?.selectFirst("img")
             ?: anchor.closest("div, article, li")?.selectFirst("img")
 
-        // 1. Ưu tiên src thật (không phải data:)
         val rawSrc = img?.let {
             it.attr("src").takeIf { s -> s.isNotBlank() && !s.startsWith("data:") }
                 ?: it.attr("data-src").takeIf { s -> s.isNotBlank() }
@@ -115,7 +114,6 @@ class FullXCinemaProvider : MainAPI() {
                 ?: it.attr("data-original").takeIf { s -> s.isNotBlank() }
         }
 
-        // 2. Đọc srcset (lấy URL đầu tiên)
         val srcset = img?.attr("srcset")?.takeIf { it.isNotBlank() }
         val srcsetUrl = srcset?.substringBefore(" ")?.takeIf { it.isNotBlank() }
 
@@ -124,7 +122,6 @@ class FullXCinemaProvider : MainAPI() {
             return if (chosen.startsWith("http")) chosen else "$mainUrl$chosen"
         }
 
-        // 3. Đọc background-image trong style của thẻ a, cha, hoặc chính img
         val styleSources = listOf(
             anchor.attr("style"),
             anchor.parent()?.attr("style") ?: "",
@@ -154,12 +151,10 @@ class FullXCinemaProvider : MainAPI() {
     private fun findPostersRecursively(obj: Any?, result: MutableMap<String, String>) {
         when (obj) {
             is JSONObject -> {
-                // Tìm URL phim (slug, url, link)
                 val slug = obj.optString("slug").takeIf { it.isNotBlank() }
                     ?: obj.optString("url").takeIf { it.isNotBlank() }
                     ?: obj.optString("link").takeIf { it.isNotBlank() }
 
-                // Tìm mọi trường có thể là ảnh
                 val poster = obj.optString("poster_path").takeIf { it.isNotBlank() }
                     ?: obj.optString("poster").takeIf { it.isNotBlank() }
                     ?: obj.optString("posterUrl").takeIf { it.isNotBlank() }
@@ -179,7 +174,6 @@ class FullXCinemaProvider : MainAPI() {
                     result["$mainUrl/movie/$slug"] = fullPoster
                 }
 
-                // Tiếp tục duyệt sâu
                 for (key in obj.keys()) {
                     findPostersRecursively(obj.get(key), result)
                 }
