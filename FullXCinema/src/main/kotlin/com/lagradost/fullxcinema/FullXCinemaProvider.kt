@@ -6,7 +6,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
 
 class FullXCinemaProvider : MainAPI() {
     override var mainUrl = "https://www.fullxcinema.cc"
@@ -28,22 +27,18 @@ class FullXCinemaProvider : MainAPI() {
         "Accept" to "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     )
 
-    // Hàm tải HTML có xử lý Cloudflare bằng WebViewResolver (thay cho CloudflareKiller)
+    // Hàm tải HTML: dùng WebViewResolver như một Interceptor khi gặp thách thức Cloudflare
     private suspend fun getDocument(url: String): Document {
         val response = app.get(url, headers = browserHeaders)
         val body = response.text
         return if (response.code == 403 || body.contains("Just a moment", ignoreCase = true)) {
-            // Dùng WebViewResolver để giải quyết thách thức Cloudflare
-            // WebViewResolver sẽ mở WebView, chờ JS challenge, và trả về request đã có cookie
-            val resolved = WebViewResolver(
-                regex: Regex = Regex(".*"),
-                // Không cần scriptCallback vì chỉ cần cookie
-            ).resolveUsingWebView(
-                requestCreator = { app.get(url, headers = browserHeaders) }
-            )
-            // Sau khi WebView giải quyết, cookie cf_clearance đã được lưu vào CookieManager
-            // Thực hiện lại request với cookie hiện có
-            app.get(url, headers = browserHeaders).document
+            // Sử dụng WebViewResolver như một interceptor để giải quyết JS challenge
+            // Regex(".*") đảm bảo nó áp dụng cho mọi URL trong phiên WebView
+            app.get(
+                url,
+                headers = browserHeaders,
+                interceptor = WebViewResolver(Regex(".*"))
+            ).document
         } else {
             response.document
         }
@@ -206,7 +201,6 @@ class FullXCinemaProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Không hỗ trợ phát video do trang yêu cầu đăng ký tài khoản
         return false
     }
 }
