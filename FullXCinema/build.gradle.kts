@@ -5,7 +5,14 @@ plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
 }
-
+cloudstream {
+    description = "FullXCinema – chỉ lấy danh sách phim (không phát video)"
+    language = "en"
+    status = 1
+    version = 4
+    tvTypes = listOf("Movie")
+    iconUrl = "https://www.google.com/s2/favicons?domain=fullxcinema.cc&sz=%size%"
+}
 android {
     namespace = "com.lagradost.fullxcinema"
     compileSdk = 34
@@ -36,11 +43,4 @@ dependencies {
     implementation("org.jsoup:jsoup:1.17.2")
 }
 
-cloudstream {
-    description = "FullXCinema – chỉ lấy danh sách phim (không phát video)"
-    language = "en"
-    status = 1
-    version = 3
-    tvTypes = listOf("Movie")
-    iconUrl = "https://www.google.com/s2/favicons?domain=fullxcinema.cc&sz=%size%"
-}
+
