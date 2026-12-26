@@ -707,14 +707,19 @@ class EroticMvProvider : MainAPI() {
             .replace("\\u0026", "&")
             .replace("&amp;", "&")
             .trim()
-        if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) {
-            return cleaned
-        }
+        val stripped = if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) {
+            val maybeB64 = cleaned.substringAfter("://").trim()
+            if (Regex("""^aHR0[A-Za-z0-9+/=_-]+(?:\.[A-Za-z0-9]{2,6})?$""").matches(maybeB64)) {
+                maybeB64
+            } else {
+                return cleaned
+            }
+        } else cleaned
         if (cleaned.startsWith("//")) {
             return "https:$cleaned"
         }
-        val b64Match = Regex("""^(aHR0[A-Za-z0-9+/=_-]+)(?:\.[A-Za-z0-9]{2,6})?$""").find(cleaned)
-            ?: Regex("""^([A-Za-z0-9+/]{24,}={0,2})(?:\.[A-Za-z0-9]{2,6})?$""").find(cleaned)
+        val b64Match = Regex("""^(aHR0[A-Za-z0-9+/=_-]+)(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped: find(stripped))
+            ?: Regex("""^([A-Za-z0-9+/]{24,}={0,2})(?:\.[A-Za-z0-9]{2,6})?$""").find(stripped: find(stripped))
         if (b64Match != null) {
             var token = b64Match.groupValues[1].replace('-', '+').replace('_', '/')
             while (token.length % 4 != 0) token += "="
@@ -1346,7 +1351,7 @@ class EroticMvProvider : MainAPI() {
         // 1. Phụ đề song song: OpenSubtitles + SubDL + Wyzie + SubtitleCat (+ Groq LLM / GTX fallback)
         val cleanSubTitle = subtitleQueryTitle(pageTitle)
         val subCount = runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(22_000L) {
+            kotlinx.coroutines.withTimeoutOrNull(75_000L) {
                 EmvSubs.fetchExact(imdbId, cleanSubTitle, year, subtitleCallback, tmdbId = tmdbId)
             } ?: 0
         }.onFailure {
@@ -1471,6 +1476,10 @@ class EroticMvProvider : MainAPI() {
             val isMp4 = Regex("""\.(mp4|mkv|webm)(\?|$|#)""", RegexOption.IGNORE_CASE).containsMatchIn(u)
             if (isM3u8 || isMp4) {
                 val (probedType, probedHdrs) = probeStreamBlocking(u, pageUrl)
+                if (probedType == null && u.contains("==")) {
+                    EmvLog.log("SkipBadUrl", u)
+                    return@amap
+                }
                 val finalType = probedType ?: if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 val finalHdrs = if (probedHdrs.isNotEmpty()) probedHdrs else streamHeaders
                 val added = emitStreamWithQualities(
@@ -1486,10 +1495,12 @@ class EroticMvProvider : MainAPI() {
                 )
                 if (added > 0) {
                     totalLinks.addAndGet(added)
-                    if (isM3u8) firstHls.compareAndSet(null, u to finalHdrs)
+                    if (isM3u8 && probedType == ExtractorLinkType.M3U8) {
+                        firstHls.compareAndSet(null, u to finalHdrs)
+                    }
                     EmvLog.logAndCopy("Stream OK", "${cand.label} -> $added luồng ($u)")
                 }
-                }
+            }
         }
 
         // 7. Thử embed nếu trang có iframe ngoài hoặc chưa bắt được link trực tiếp
