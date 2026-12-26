@@ -11,8 +11,9 @@ class FullXCinemaProvider : MainAPI() {
     override var name = "FullXCinema"
     override var lang = "en"
     override val hasMainPage = true
-    override val hasSearch = true
+    // Đã xóa dòng: override val hasSearch = true
     override val supportedTypes = setOf(TvType.Movie)
+    // ... phần còn lại của lớp giữ nguyên
 
     // Header giả lập trình duyệt để giảm nguy cơ bị Cloudflare chặn
     private val browserHeaders = mapOf(
