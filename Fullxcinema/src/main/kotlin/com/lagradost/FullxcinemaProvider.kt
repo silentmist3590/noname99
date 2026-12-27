@@ -248,7 +248,7 @@ class FullxcinemaProvider : MainAPI() {
         val mediaHeaders = mapOf("User-Agent" to ua, "Referer" to "$mainUrl/")
         val mediaRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
-        fun emitMedia(raw: String, label: String) {
+        suspend fun emitMedia(raw: String, label: String) {
             val u = raw.replace("\\/", "/").replace("&amp;", "&").trim()
             if (!u.startsWith("http", true) || blockedAds.any { u.contains(it, true) }) return
             if (!seen.add(u)) return
