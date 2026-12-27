@@ -7,6 +7,7 @@ include(":Cat3movie")
 include(":Clubcat3")
 include(":FullXCinema")
 include(":Fullxcinema")
+include(":Film1k")
 
 pluginManagement {
     repositories {
