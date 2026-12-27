@@ -10,7 +10,7 @@ cloudstream {
     description = "Film1k (www.film1k.com) — đa server (VOE/HGCloud/Abyss/Byse), DoH/Relay/Proxy, phụ đề OpenSubtitles/SubDL/Wyzie/SubtitleCat + Groq LLM & AutoSub AI."
     authors = listOf("silentmist3590")
     status = 1
-    version = 1
+    version = 2
     tvTypes = listOf("Movie", "NSFW")
     requiresResources = false
     language = "en"
