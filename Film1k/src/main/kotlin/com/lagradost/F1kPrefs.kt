@@ -66,7 +66,7 @@ object F1kPrefs {
             box.addView(et)
         }
 
-        add("Relay / Worker URL (tùy chọn):", KEY_RELAY_URL, "VD: https://my-worker.workers.dev/?url=")
+        add("Relay / Worker URL (tùy chọn):", KEY_RELAY_URL, "https://summer-sunset-c146.nhinhthao6.workers.dev")
         add("HTTP / SOCKS5 Proxy (tùy chọn):", KEY_PROXY_ADDR, "VD: 127.0.0.1:1080 hoặc socks://127.0.0.1:1080")
         add("Groq API key:", KEY_GROQ_API, "Để trống = dùng GitHub Secret", true)
         add("OpenSubtitles API key:", KEY_OPENSUB_API, "Để trống = dùng GitHub Secret", true)
