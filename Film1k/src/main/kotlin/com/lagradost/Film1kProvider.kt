@@ -34,6 +34,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
+import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.webkit.WebChromeClient
 
 class Film1kProvider : MainAPI() {
     override var mainUrl = "https://www.film1k.com"
@@ -257,46 +261,144 @@ class Film1kProvider : MainAPI() {
         }
     }
 
+   private fun originOf(url: String): String {
+        val p = url.indexOf("://")
+        if (p < 0) return ""
+        val slash = url.indexOf('/', p + 3)
+        return if (slash < 0) url else url.substring(0, slash)
+    }
+
+    private suspend fun fetchEmbedHtml(url: String, referer: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(relayUrl(url))
+                .header("User-Agent", ua)
+                .header("Referer", referer)
+                .header("Accept", "text/html,application/xhtml+xml,*/*")
+                .build()
+            buildClient().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun tryUnpackEmbed(embedUrl: String, referer: String): List<String> {
+        val html = fetchEmbedHtml(embedUrl, referer) ?: return emptyList()
+        val mediaRx = Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
+        val packedRx = Regex("""eval\(function\(p,a,c,k,e,[dr]\).*?\)\)""", RegexOption.DOT_MATCHES_ALL)
+        val junkHints = listOf("thumb", "preview", "trailer", "sample", "blank.mp4", "intro.mp4", "poster")
+        val found = LinkedHashSet<String>()
+
+        fun scan(text: String) {
+            val norm = text.replace("\\/", "/")
+            for (m in mediaRx.findAll(norm)) {
+                val u = m.value.trimEnd(';', ',', ')', ']')
+                if (blockedAds.none { u.contains(it, true) } && junkHints.none { u.contains(it, true) }) {
+                    found.add(u)
+                }
+            }
+        }
+
+        scan(html)
+        for (p in packedRx.findAll(html)) {
+            runCatching { JsUnpacker(p.value).unpack() }.getOrNull()?.let { scan(it) }
+        }
+        if (found.isEmpty()) {
+            runCatching { getAndUnpack(html) }.getOrNull()?.let { scan(it) }
+        }
+        return found.toList()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun sniffEmbed(embedUrl: String, referer: String, timeoutMs: Long = 14_000L): Pair<String, Map<String, String>>? {
+    private suspend fun sniffEmbed(embedUrl: String, referer: String, timeoutMs: Long = 15_000L): Pair<String, Map<String, String>>? {
         val act = CommonActivity.activity ?: return null
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val done = AtomicReference(false)
                 val wvRef = AtomicReference<WebView?>(null)
-                val mediaRx = Regex("""\.(m3u8|mp4)(\?|$|#)""", RegexOption.IGNORE_CASE)
+                val currentUrlRef = AtomicReference(embedUrl)
+                val mediaRx = Regex("""\.(m3u8|mp4)(\?|$|#)|/hls/.*master""", RegexOption.IGNORE_CASE)
+                val skipHints = listOf(
+                    "vast", "pre-roll", "/ads/", "thumb", "preview", "trailer", "blank.mp4",
+                    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".css", ".js", ".woff", ".vtt", ".srt"
+                )
                 val main = Handler(Looper.getMainLooper())
+                var tapTask: Runnable? = null
 
                 fun finish(res: Pair<String, Map<String, String>>?) {
                     if (!done.compareAndSet(false, true)) return
                     main.post {
+                        tapTask?.let { main.removeCallbacks(it) }
                         wvRef.get()?.let { wv ->
                             (wv.parent as? ViewGroup)?.removeView(wv)
-                            wv.stopLoading(); wv.destroy()
+                            wv.stopLoading()
+                            wv.destroy()
                         }
                     }
                     if (cont.isActive) cont.resume(res)
                 }
 
+                val jsPlay = """
+                    (function(){
+                        document.querySelectorAll('video').forEach(function(v){
+                            try{ v.muted=true; v.play(); }catch(e){}
+                        });
+                        ['.jw-icon-display','.vjs-big-play-button','.play','.play-btn','[aria-label*="play" i]','button']
+                        .forEach(function(sel){
+                            document.querySelectorAll(sel).forEach(function(el){
+                                try{ el.click(); }catch(e){}
+                            });
+                        });
+                    })();
+                """.trimIndent()
+
                 main.post {
                     runCatching {
                         val wv = WebView(act).apply {
-                            visibility = View.GONE
+                            alpha = 0f
+                            visibility = View.VISIBLE
+                            isFocusable = false
+                            isClickable = true
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.setSupportMultipleWindows(false)
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             settings.userAgentString = ua
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean = false
+                            }
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    if (!url.isNullOrBlank() && url.startsWith("http")) currentUrlRef.set(url)
+                                }
+
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val u = request?.url?.toString().orEmpty()
+                                    if (!u.startsWith("http", true)) return true
+                                    return blockedAds.any { u.contains(it, true) }
+                                }
+
                                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                     val u = request?.url?.toString().orEmpty()
-                                    if (u.startsWith("http") && mediaRx.containsMatchIn(u) && blockedAds.none { u.contains(it, true) }) {
+                                    if (
+                                        u.startsWith("http", true) &&
+                                        mediaRx.containsMatchIn(u) &&
+                                        blockedAds.none { u.contains(it, true) } &&
+                                        skipHints.none { u.contains(it, true) }
+                                    ) {
+                                        val ref = request?.requestHeaders?.get("Referer")?.takeIf { it.startsWith("http") }
+                                            ?: currentUrlRef.get()
+                                        val org = request?.requestHeaders?.get("Origin")?.takeIf { it.startsWith("http") }
+                                            ?: originOf(ref)
                                         val hdrs = LinkedHashMap<String, String>()
                                         hdrs["User-Agent"] = ua
-                                        val ref = request?.requestHeaders?.get("Referer")?.takeIf { it.startsWith("http") } ?: embedUrl
                                         hdrs["Referer"] = ref
+                                        if (org.isNotBlank()) hdrs["Origin"] = org
                                         finish(u to hdrs)
                                     }
                                     return null
@@ -304,8 +406,29 @@ class Film1kProvider : MainAPI() {
                             }
                         }
                         wvRef.set(wv)
-                        act.addContentView(wv, ViewGroup.LayoutParams(1, 1))
+                        act.addContentView(wv, ViewGroup.LayoutParams(360, 240))
                         wv.loadUrl(embedUrl, mapOf("Referer" to referer, "User-Agent" to ua))
+
+                        val task = object : Runnable {
+                            override fun run() {
+                                if (done.get()) return
+                                runCatching {
+                                    wv.evaluateJavascript(jsPlay, null)
+                                    val now = SystemClock.uptimeMillis()
+                                    val cx = 180f
+                                    val cy = 120f
+                                    val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
+                                    val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0)
+                                    wv.dispatchTouchEvent(down)
+                                    wv.dispatchTouchEvent(up)
+                                    down.recycle()
+                                    up.recycle()
+                                }
+                                main.postDelayed(this, 2_200L)
+                            }
+                        }
+                        tapTask = task
+                        main.postDelayed(task, 1_500L)
                     }.onFailure { finish(null) }
                 }
                 cont.invokeOnCancellation { finish(null) }
@@ -374,25 +497,73 @@ class Film1kProvider : MainAPI() {
             }
         }
 
-        // 3. Giải nén từng embed bằng loadExtractor (VOE/HGCloud...) -> fallback WebView sniffer (Byse/Abyss...)
+        // 3. Ưu tiên host nhanh -> unpack JS -> loadExtractor -> fallback WebView sniffer khi không thêm được link
         val totalLinks = AtomicInteger(0)
         val seenUrls = Collections.synchronizedSet(HashSet<String>())
         val firstHls = AtomicReference<Pair<String, Map<String, String>>?>(null)
 
-        for ((label, embUrl) in embeds) {
-            val handled = runCatching {
-                loadExtractor(embUrl, "$mainUrl/", subtitleCallback) { link ->
-                    if (seenUrls.add(link.url)) {
-                        totalLinks.incrementAndGet()
-                        if (link.type == ExtractorLinkType.M3U8) {
-                            firstHls.compareAndSet(null, link.url to link.headers.ifEmpty { mapOf("Referer" to embUrl, "User-Agent" to ua) })
-                        }
-                        callback.invoke(link)
-                    }
-                }
-            }.getOrDefault(false)
+        fun hostRank(u: String): Int = when {
+            u.contains("callistanise", true) || u.contains("vidhide", true) -> 0
+            u.contains("voe.", true) -> 1
+            u.contains("hgcloud", true) -> 2
+            u.contains("my3cloud", true) || u.contains("dood", true) -> 3
+            u.contains("abyss", true) -> 4
+            u.contains("film1k.xyz", true) || u.contains("byse", true) -> 5
+            else -> 6
+        }
 
-            if (!handled && totalLinks.get() == 0) {
+        val orderedEmbeds = embeds.sortedBy { hostRank(it.second) }
+        for ((label, embUrl) in orderedEmbeds) {
+            if (totalLinks.get() >= 3) break
+            val before = totalLinks.get()
+
+            // 3a. Thử giải nén trực tiếp (VidHide / packed JS)
+            val directUrls = tryUnpackEmbed(embUrl, "$mainUrl/")
+            for (u in directUrls) {
+                if (seenUrls.add(u)) {
+                    val isM3u8 = u.contains(".m3u8", true)
+                    val org = originOf(embUrl)
+                    val hdrs = LinkedHashMap<String, String>().apply {
+                        put("User-Agent", ua)
+                        put("Referer", embUrl)
+                        if (org.isNotBlank()) put("Origin", org)
+                    }
+                    totalLinks.incrementAndGet()
+                    if (isM3u8) firstHls.compareAndSet(null, u to hdrs)
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$label • ${if (isM3u8) "HLS" else "MP4"}",
+                            url = u,
+                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.referer = embUrl
+                            this.quality = Qualities.P720.value
+                            this.headers = hdrs
+                        }
+                    )
+                    F1kLog.log("UnpackOK", "$label -> $u")
+                }
+            }
+
+            // 3b. Gọi CloudStream loadExtractor nếu unpack chưa có link
+            if (totalLinks.get() == before) {
+                val handled = runCatching {
+                    loadExtractor(embUrl, "$mainUrl/", subtitleCallback) { link ->
+                        if (seenUrls.add(link.url)) {
+                            totalLinks.incrementAndGet()
+                            if (link.type == ExtractorLinkType.M3U8) {
+                                firstHls.compareAndSet(null, link.url to link.headers.ifEmpty { mapOf("Referer" to embUrl, "User-Agent" to ua) })
+                            }
+                            callback.invoke(link)
+                        }
+                    }
+                }.getOrDefault(false)
+                F1kLog.log("Extract", "$label -> handled=$handled added=${totalLinks.get() - before}")
+            }
+
+            // 3c. Fallback WebView sniffer bất cứ khi nào host này chưa nhả link (kể cả khi handled=true)
+            if (totalLinks.get() == before && totalLinks.get() == 0) {
                 F1kLog.log("Sniff", "$label -> $embUrl")
                 val sniffed = sniffEmbed(embUrl, pageUrl)
                 if (sniffed != null && seenUrls.add(sniffed.first)) {
@@ -411,6 +582,9 @@ class Film1kProvider : MainAPI() {
                             this.headers = sniffed.second
                         }
                     )
+                    F1kLog.log("SniffOK", "$label -> ${sniffed.first}")
+                } else {
+                    F1kLog.log("SniffFail", "$label -> timeout")
                 }
             }
         }
