@@ -3,7 +3,6 @@ package com.lagradost.fullxcinema
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -40,10 +39,9 @@ class FullXCinemaProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         val url = if (page <= 1) "$mainUrl/movies" else "$mainUrl/movies?page=$page"
         val document = getDocument(url)
-        val nextDataPosters = extractPostersFromNextData(document)
 
         val items = document.select("a[href*=/movie/]")
-            .mapNotNull { it.toSearchResponse(nextDataPosters) }
+            .mapNotNull { it.toSearchResponse() }
             .distinctBy { it.url }
             .toMutableList()
 
@@ -71,26 +69,27 @@ class FullXCinemaProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val document = getDocument("$mainUrl/movies")
-        val nextDataPosters = extractPostersFromNextData(document)
 
         return document.select("a[href*=/movie/]")
-            .mapNotNull { it.toSearchResponse(nextDataPosters) }
+            .mapNotNull { it.toSearchResponse() }
             .filter { it.name.contains(query, ignoreCase = true) }
             .distinctBy { it.url }
     }
 
-    private fun Element.toSearchResponse(nextDataPosters: Map<String, String>): SearchResponse? {
+    private fun Element.toSearchResponse(): SearchResponse? {
         val href = attr("href").takeIf { it.isNotBlank() } ?: return null
         val fullUrl = if (href.startsWith("http")) href else "$mainUrl$href"
 
-        val title = text().trim().takeIf { it.isNotBlank() }
-            ?: attr("title").trim().takeIf { it.isNotBlank() }
-            ?: selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+        // Uu tien attr("title") truoc: text() gop ca text cua span thoi luong
+        // phim nam cung trong the <a> (vd. "Ten phim 1:21:05"), gay sai ten.
+        val title = attr("title").trim().takeIf { it.isNotBlank() }
+            ?: selectFirst("[data-card-placeholder] span, img")?.let {
+                it.attr("alt").trim().takeIf { a -> a.isNotBlank() } ?: it.text().trim().takeIf { t -> t.isNotBlank() }
+            }
+            ?: text().trim().takeIf { it.isNotBlank() }
             ?: fullUrl.substringAfterLast("/").replace("-", " ")
 
         val posterUrl = extractPosterFromElement(this)
-            ?: nextDataPosters[href]
-            ?: nextDataPosters[fullUrl]
 
         return newMovieSearchResponse(
             name = title,
@@ -109,12 +108,16 @@ class FullXCinemaProvider : MainAPI() {
 
         val rawSrc = img?.let {
             it.attr("src").takeIf { s -> s.isNotBlank() && !s.startsWith("data:") }
+                // FullXCinema dung lazy-load rieng voi "data-later-src" cho phan lon
+                // poster (anh "eager" dau trang moi co "src" that su).
+                ?: it.attr("data-later-src").takeIf { s -> s.isNotBlank() }
                 ?: it.attr("data-src").takeIf { s -> s.isNotBlank() }
                 ?: it.attr("data-lazy-src").takeIf { s -> s.isNotBlank() }
                 ?: it.attr("data-original").takeIf { s -> s.isNotBlank() }
         }
 
         val srcset = img?.attr("srcset")?.takeIf { it.isNotBlank() }
+            ?: img?.attr("data-later-srcset")?.takeIf { it.isNotBlank() }
         val srcsetUrl = srcset?.substringBefore(" ")?.takeIf { it.isNotBlank() }
 
         val chosen = rawSrc ?: srcsetUrl
@@ -137,55 +140,6 @@ class FullXCinemaProvider : MainAPI() {
         return null
     }
 
-    private fun extractPostersFromNextData(document: Document): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        val script = document.selectFirst("script#__NEXT_DATA__")?.data() ?: return result
-        try {
-            val json = JSONObject(script)
-            findPostersRecursively(json, result)
-        } catch (_: Exception) {
-        }
-        return result
-    }
-
-    private fun findPostersRecursively(obj: Any?, result: MutableMap<String, String>) {
-        when (obj) {
-            is JSONObject -> {
-                val slug = obj.optString("slug").takeIf { it.isNotBlank() }
-                    ?: obj.optString("url").takeIf { it.isNotBlank() }
-                    ?: obj.optString("link").takeIf { it.isNotBlank() }
-
-                val poster = obj.optString("poster_path").takeIf { it.isNotBlank() }
-                    ?: obj.optString("poster").takeIf { it.isNotBlank() }
-                    ?: obj.optString("posterUrl").takeIf { it.isNotBlank() }
-                    ?: obj.optString("image").takeIf { it.isNotBlank() }
-                    ?: obj.optString("backdrop_path").takeIf { it.isNotBlank() }
-                    ?: obj.optString("thumbnail").takeIf { it.isNotBlank() }
-                    ?: obj.optString("cover").takeIf { it.isNotBlank() }
-
-                if (slug != null && poster != null) {
-                    val fullPoster = when {
-                        poster.startsWith("http") -> poster
-                        poster.startsWith("/") -> "https://image.tmdb.org/t/p/w500$poster"
-                        else -> "$mainUrl/$poster"
-                    }
-                    result[slug] = fullPoster
-                    result["$mainUrl$slug"] = fullPoster
-                    result["$mainUrl/movie/$slug"] = fullPoster
-                }
-
-                for (key in obj.keys()) {
-                    findPostersRecursively(obj.get(key), result)
-                }
-            }
-            is org.json.JSONArray -> {
-                for (i in 0 until obj.length()) {
-                    findPostersRecursively(obj.get(i), result)
-                }
-            }
-        }
-    }
-
     override suspend fun load(url: String): LoadResponse? {
         val document = getDocument(url)
 
@@ -196,11 +150,7 @@ class FullXCinemaProvider : MainAPI() {
 
         val posterUrl = document.selectFirst("meta[property=og:image]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[name=twitter:image]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
-            ?: document.selectFirst("div.poster img, article img, main img")?.let { img ->
-                val s = img.attr("src").takeIf { it.isNotBlank() }
-                    ?: img.attr("data-src").takeIf { it.isNotBlank() }
-                s?.let { if (it.startsWith("http")) it else "$mainUrl$it" }
-            }
+            ?: document.selectFirst("div.poster, article, main")?.let { extractPosterFromElement(it) }
 
         val plot = document.selectFirst("meta[name=description]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
