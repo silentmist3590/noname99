@@ -893,6 +893,7 @@ class JavHdPornProvider : MainAPI() {
         val diagPlayer = playerNodes.map { "${it.tagName()}#${it.id()}.${it.className().take(30)}" }.take(4)
         JhpLog.log("Diag", "players=$diagPlayer videos=${doc.select("video").size} iframes=${doc.select("iframe").size}")
         // Log cấu trúc thật của khung player + tự giải mã base64/noscript nếu có
+        val embeds = LinkedHashSet<String>()
         val vpHtml = doc.selectFirst("#video-player, .responsive-player")?.outerHtml().orEmpty()
         if (vpHtml.isNotBlank()) {
             JhpLog.log("PlayerHTML", vpHtml.replace(Regex("\\s+"), " ").take(900))
@@ -943,7 +944,7 @@ class JavHdPornProvider : MainAPI() {
         }
 
         // 2. Gom các iframe / embed URL
-        val embeds = LinkedHashSet<String>()
+        
         for (ifr in doc.select("iframe[src], iframe[data-src], iframe[data-litespeed-src], iframe[data-lazy-src]")) {
             val raw = ifr.attr("src").ifBlank { ifr.attr("data-src") }
                 .ifBlank { ifr.attr("data-litespeed-src") }
