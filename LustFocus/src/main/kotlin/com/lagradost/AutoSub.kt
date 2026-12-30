@@ -15,7 +15,7 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.app
-import com.lagradost.fullxcinema.BuildConfig
+import com.lagradost.lustfocus.BuildConfig
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -167,7 +167,7 @@ object AutoSub {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(ctx, "Đã tạo phụ đề AI cho $title", Toast.LENGTH_LONG).show()
             }
-            LfLog.log("AutoSub", "xong $key, da luu vao Download/Fullxcinema")
+            LfLog.log("AutoSub", "xong $key, da luu vao Download/Lustfocus")
         }
     }
 
@@ -565,11 +565,11 @@ object AutoSub {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val r = ctx.contentResolver
-                runCatching { r.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf(name, "Download/Fullxcinema%")) }
+                runCatching { r.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf(name, "Download/Lustfocus%")) }
                 val cv = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, "application/x-subrip")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Fullxcinema")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Lustfocus")
                 }
                 r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)?.let { uri -> r.openOutputStream(uri)?.use { it.write(bytes) } }
             } else {
