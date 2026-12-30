@@ -1,6 +1,6 @@
 import java.util.Properties
 
-version = 1
+version = 2
 
 cloudstream {
     description = "LustFocus - DoH/Relay/Proxy vượt chặn, hỗ trợ phụ đề OpenSubtitles/SubDL/Wyzie/SubtitleCat + dịch Groq LLM."
