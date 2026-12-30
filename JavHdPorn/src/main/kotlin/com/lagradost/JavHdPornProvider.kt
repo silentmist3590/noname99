@@ -869,7 +869,8 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
             s[j] = t
             out[y] = ((data[y].toInt() and 0xFF) xor s[(s[i] + s[j]) and 255]).toByte()
         }
-        return String(out, Charsets.ISO_8859_1)
+        val b64Out = String(out, Charsets.ISO_8859_1).trim()
+        return String(Base64.decode(b64Out, Base64.DEFAULT), Charsets.UTF_8)
     }
 
     private suspend fun resolveJhpMpu(
