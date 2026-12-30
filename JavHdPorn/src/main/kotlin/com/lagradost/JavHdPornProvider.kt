@@ -65,7 +65,7 @@ class JavHdPornProvider : MainAPI() {
         "juicyads", "popads", "adserver", "googlesyndication", "stripchat",
         "chaturbate", "bongacams", "trafficjunky", "twinrdengine",
         "tesorf.com", "pixovent.online", "newfeed.my", "20rm.com", "s8ey.com", "afu.php",
-        "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com"
+        "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com", "bitesizedability.com", "popscript"
     )
 
     private val junkHints = listOf(
@@ -984,17 +984,29 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                             val item = arr.opt(idx)
                             val s = when (item) {
                                 is String -> item
-                                is JSONObject -> item.optString("src")
-                                    .ifBlank { item.optString("link") }
-                                    .ifBlank { item.optString("url") }
-                                    .ifBlank { item.optString("file") }
+                                is JSONObject -> {
+                                    val encItem = item.optString("data").trim()
+                                    val decItem = if (encItem.isNotBlank()) {
+                                        runCatching { rc4Dex(videoId, encItem, ver, isMpu = false) }
+                                            .getOrNull().orEmpty()
+                                    } else ""
+                                    decItem.ifBlank {
+                                        item.optString("src")
+                                            .ifBlank { item.optString("link") }
+                                            .ifBlank { item.optString("url") }
+                                            .ifBlank { item.optString("file") }
+                                    }
+                                }
                                 else -> ""
                             }
                             val full = absoluteUrl(s.trim(), pageUrl)
-                            if (full.startsWith("http", true)) out.add(full)
+                            if (full.startsWith("http", true)) {
+                                out.add(full)
+                                JhpLog.log("API-Reserve", full)
+                            }
                         }
                     }
-                    JhpLog.log("API-Reserve", "count=${out.size} raw=${raw.take(300)}")
+                    JhpLog.log("API-Reserve", "totalEmbeds=${out.size}")
                 }
             }
         }.onFailure {
@@ -1042,6 +1054,9 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
             val h = LinkedHashMap(base)
             if (ref.isNotBlank()) h["Referer"] = ref
             if (org.isNotBlank()) h["Origin"] = org
+            h["Sec-Fetch-Dest"] = "empty"
+            h["Sec-Fetch-Mode"] = "cors"
+            h["Sec-Fetch-Site"] = "cross-site"
             val reqB = Request.Builder().url(mediaUrl)
             h.forEach { (k, v) -> reqB.header(k, v) }
             if (!mediaUrl.contains(".m3u8", true)) reqB.header("Range", "bytes=0-1023")
@@ -1245,7 +1260,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                 }
             }
 
-            if (totalLinks.get() == before && totalLinks.get() == 0) {
+            if (totalLinks.get() == before) {
                 JhpLog.log("Sniff", "$label -> $embUrl")
                 val sniffed = sniffEmbed(embUrl, data)
                 if (sniffed != null) {
