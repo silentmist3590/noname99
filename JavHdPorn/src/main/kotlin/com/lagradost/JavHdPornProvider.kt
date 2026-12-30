@@ -79,8 +79,8 @@ class JavHdPornProvider : MainAPI() {
         "$mainUrl/?filter=most-viewed" to "Xem nhiều nhất",
         "$mainUrl/?filter=popular" to "Phổ biến",
         "$mainUrl/?filter=longest" to "Thời lượng dài",
-        "$mainUrl/?filter=random" to "Ngẫu nhiên"
-        "$mainUrl/v5/category/censored/english-subtitle" to "Engsub"
+        "$mainUrl/?filter=random" to "Ngẫu nhiên",
+        "$mainUrl/v5/category/censored/english-subtitle" to "Engsub",
         "$mainUrl/v1/category/amateur" to "Amateur"
     )
 
