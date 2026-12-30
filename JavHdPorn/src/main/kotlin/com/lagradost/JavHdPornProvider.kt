@@ -68,7 +68,8 @@ class JavHdPornProvider : MainAPI() {
         "thumb", "preview", "trailer", "sample", "blank.mp4", "intro.mp4", "poster",
         "test-videos.co.uk", "bigbuckbunny", "big_buck_bunny",
         "commondatastorage.googleapis.com", "sample-videos.com", "mov_bbb",
-        "_preview", "/preview/", "sprite"
+        "_preview", "/preview/", "sprite",
+        "top_banner", "/banner/", "banners/", "300x100", "300x250", "728x90", "jmv_info"
     )
 
     private val dohCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
@@ -541,7 +542,8 @@ class JavHdPornProvider : MainAPI() {
     private suspend fun sniffEmbed(
         embedUrl: String,
         referer: String,
-        timeoutMs: Long = 18_000L
+        timeoutMs: Long = 18_000L,
+        useIframe: Boolean = true
     ): Pair<String, Map<String, String>>? {
         val act = CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return null
         return withTimeoutOrNull(timeoutMs) {
@@ -766,17 +768,21 @@ class JavHdPornProvider : MainAPI() {
                         }
                         wvRef.set(wv)
                         act.addContentView(wv, ViewGroup.LayoutParams(360, 240))
-                        val safeSrc = embedUrl
-                            .replace("&", "&amp;")
-                            .replace("\"", "&quot;")
-                            .replace("<", "&lt;")
-                            .replace(">", "&gt;")
-                        val wrapperHtml =
-                            "<!doctype html><html><body style='margin:0;background:#000'>" +
-                                "<iframe src=\"$safeSrc\" width=\"360\" height=\"240\" " +
-                                "allow=\"autoplay; encrypted-media; fullscreen\" allowfullscreen " +
-                                "style=\"border:0\"></iframe></body></html>"
-                        wv.loadDataWithBaseURL(referer, wrapperHtml, "text/html", "UTF-8", null)
+                        if (useIframe) {
+                            val safeSrc = embedUrl
+                                .replace("&", "&amp;")
+                                .replace("\"", "&quot;")
+                                .replace("<", "&lt;")
+                                .replace(">", "&gt;")
+                            val wrapperHtml =
+                                "<!doctype html><html><body style='margin:0;background:#000'>" +
+                                    "<iframe src=\"$safeSrc\" width=\"360\" height=\"240\" " +
+                                    "allow=\"autoplay; encrypted-media; fullscreen\" allowfullscreen " +
+                                    "style=\"border:0\"></iframe></body></html>"
+                            wv.loadDataWithBaseURL(referer, wrapperHtml, "text/html", "UTF-8", null)
+                        } else {
+                            wv.loadUrl(embedUrl, mapOf("Referer" to referer, "User-Agent" to ua))
+                        }
 
                         val task = object : Runnable {
                             override fun run() {
@@ -837,16 +843,41 @@ class JavHdPornProvider : MainAPI() {
             JhpLog.log("LinkOK", "$label -> $url")
         }
 
-        // 1. Direct <video>/<source> & link nhúng thẳng trong HTML
-        for (srcEl in doc.select("video[src], video source[src], source[src]")) {
-            val s = absoluteUrl(srcEl.attr("src"), data)
+        // 1. Chỉ quét trong khung player (không quét nhầm clip preview phim liên quan)
+        val playerSel = "#player, #video-player, .video-player, .player, .responsive-player, .embed-responsive, .single-player, .jwplayer"
+        val playerNodes = doc.select(playerSel)
+        for (srcEl in doc.select("$playerSel video[src], $playerSel video[data-src], $playerSel source[src], $playerSel source[data-src], video[controls][src], video[controls] source[src]")) {
+            val s = absoluteUrl(srcEl.attr("src").ifBlank { srcEl.attr("data-src") }, data)
             if (s.startsWith("http", true) && junkHints.none { s.contains(it, true) }) {
                 emitLink("Direct", s, data)
             }
         }
-        for (u in scanMediaInText(html)) {
-            emitLink("Inline", u, data)
+        for (el in doc.select("[data-hls], [data-m3u8], [data-stream], [data-file]")) {
+            val raw = el.attr("data-hls").ifBlank { el.attr("data-m3u8") }
+                .ifBlank { el.attr("data-stream") }.ifBlank { el.attr("data-file") }
+            val s = absoluteUrl(raw, data)
+            if (s.startsWith("http", true) && junkHints.none { s.contains(it, true) }) {
+                emitLink("PlayerData", s, data)
+            }
         }
+        for (pNode in playerNodes) {
+            for (u in scanMediaInText(pNode.outerHtml())) {
+                emitLink("PlayerInline", u, data)
+            }
+        }
+        for (sc in doc.select("script:not([src])")) {
+            val code = sc.data()
+            if (code.contains("m3u8", true) || code.contains("jwplayer", true) ||
+                code.contains("video_url", true) || code.contains("videojs", true) ||
+                code.contains("sources:", true) || code.contains("hls.", true)
+            ) {
+                for (u in scanMediaInText(code)) {
+                    emitLink("Script", u, data)
+                }
+            }
+        }
+        val diagPlayer = playerNodes.map { "${it.tagName()}#${it.id()}.${it.className().take(30)}" }.take(4)
+        JhpLog.log("Diag", "players=$diagPlayer videos=${doc.select("video").size} iframes=${doc.select("iframe").size}")
 
         // 2. Gom các iframe / embed URL
         val embeds = LinkedHashSet<String>()
@@ -904,10 +935,10 @@ class JavHdPornProvider : MainAPI() {
             }
         }
 
-        // 4. Fallback cuối: sniff thẳng trang gốc nếu trang tự nạp player bằng JS
+        // 4. Fallback cuối: mở trực tiếp trang phim (không bọc iframe) để bắt stream từ player JS
         if (totalLinks.get() == 0) {
             JhpLog.log("Sniff", "MainPage -> $data")
-            sniffEmbed(data, "$mainUrl/")?.let {
+            sniffEmbed(data, "$mainUrl/", useIframe = false)?.let {
                 emitLink("Player", it.first, it.second["Referer"] ?: data, it.second)
             }
         }
