@@ -663,7 +663,13 @@ class JavHdPornProvider : MainAPI() {
                             blockedAds.none { url.contains(it, true) } &&
                             skipHints.none { url.contains(it, true) }
                         ) {
-                            finish(url to mapOf("User-Agent" to ua, "Referer" to currentUrlRef.get()))
+                            val embOrigin = Regex("""^(https?://[^/]+)""").find(embedUrl)?.groupValues?.get(1).orEmpty()
+                            val ref = if (useIframe && embOrigin.isNotBlank()) "$embOrigin/" else currentUrlRef.get()
+                            val hdrs = LinkedHashMap<String, String>()
+                            hdrs["User-Agent"] = ua
+                            hdrs["Referer"] = ref
+                            if (useIframe && embOrigin.isNotBlank()) hdrs["Origin"] = embOrigin
+                            finish(url to hdrs)
                         }
                     }
                 }
@@ -957,6 +963,73 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
         }
         out.toList()
     }
+    private fun originOf(url: String): String =
+        Regex("""^(https?://[^/]+)""").find(url)?.groupValues?.get(1).orEmpty()
+
+    private suspend fun probeWorkingHeaders(
+        mediaUrl: String,
+        embedUrl: String,
+        initialHdrs: Map<String, String>?
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val embOrg = originOf(embedUrl)
+        val mediaOrg = originOf(mediaUrl)
+        val cookie = runCatching { CookieManager.getInstance().getCookie(mediaUrl) }.getOrNull().orEmpty()
+
+        val candidates = ArrayList<Map<String, String>>()
+        fun addCand(ref: String, org: String) {
+            val m = LinkedHashMap<String, String>()
+            m["User-Agent"] = ua
+            if (ref.isNotBlank()) m["Referer"] = ref
+            if (org.isNotBlank()) m["Origin"] = org
+            if (cookie.isNotBlank()) m["Cookie"] = cookie
+            if (candidates.none { it["Referer"] == m["Referer"] && it["Origin"] == m["Origin"] }) {
+                candidates.add(m)
+            }
+        }
+
+        // Ưu tiên origin của embed (video.javhdporn.net), sau đó header gốc từ WebView, không Referer, origin của CDN, trang chính
+        if (embOrg.isNotBlank()) addCand("$embOrg/", embOrg)
+        if (initialHdrs != null) {
+            val r = initialHdrs["Referer"].orEmpty()
+            val o = initialHdrs["Origin"].orEmpty().ifBlank { originOf(r) }
+            if (r.isNotBlank()) addCand(r, o)
+        }
+        if (embedUrl.startsWith("http", true)) addCand(embedUrl, embOrg)
+        addCand("", "")
+        if (mediaOrg.isNotBlank()) addCand("$mediaOrg/", mediaOrg)
+        addCand("$mainUrl/", mainUrl)
+        if (embOrg.isNotBlank()) addCand("$embOrg/", "")
+
+        val client = buildClient(connectSec = 5, readSec = 6)
+        val report = ArrayList<String>()
+        for (hdrs in candidates) {
+            val reqB = Request.Builder().url(mediaUrl)
+            hdrs.forEach { (k, v) -> reqB.header(k, v) }
+            if (!mediaUrl.contains(".m3u8", true)) {
+                reqB.header("Range", "bytes=0-1023")
+            }
+            val ok = runCatching {
+                client.newCall(reqB.build()).execute().use { resp ->
+                    val code = resp.code
+                    val refTag = hdrs["Referer"].orEmpty().ifBlank { "NONE" }
+                    report.add("$refTag=$code")
+                    if (code !in 200..299) return@use false
+                    if (mediaUrl.contains(".m3u8", true)) {
+                        val head = resp.body?.string()?.take(200).orEmpty()
+                        head.contains("#EXTM3U")
+                    } else {
+                        true
+                    }
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                JhpLog.log("ProbeOK", "ref=${hdrs["Referer"] ?: "NONE"} org=${hdrs["Origin"] ?: "NONE"}")
+                return@withContext hdrs
+            }
+        }
+        JhpLog.log("ProbeFail", report.joinToString(" | ").take(600))
+        candidates.first()
+    }
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -974,7 +1047,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
         suspend fun emitLink(label: String, url: String, referer: String, hdrs: Map<String, String>? = null) {
             if (!url.startsWith("http", true) || !seenUrls.add(url)) return
             val isM3u8 = url.contains(".m3u8", true)
-            val finalHeaders = hdrs ?: mapOf("User-Agent" to ua, "Referer" to referer)
+            val finalHeaders = probeWorkingHeaders(url, referer, hdrs)
             totalLinks.incrementAndGet()
             callback.invoke(
                 newExtractorLink(
@@ -983,7 +1056,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                     url = url,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = finalHeaders["Referer"] ?: referer
+                    this.referer = finalHeaders["Referer"].orEmpty()
                     this.quality = Qualities.P720.value
                     this.headers = finalHeaders
                 }
@@ -1140,7 +1213,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                 JhpLog.log("Sniff", "$label -> $embUrl")
                 val sniffed = sniffEmbed(embUrl, data)
                 if (sniffed != null) {
-                    emitLink(label, sniffed.first, sniffed.second["Referer"] ?: embUrl, sniffed.second)
+                    emitLink(label, sniffed.first, embUrl, sniffed.second)
                 } else {
                     JhpLog.log("SniffFail", "$label -> timeout")
                 }
