@@ -17,12 +17,18 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.net.http.SslError
+import android.os.Build
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -320,8 +326,35 @@ class LustFocusProvider : MainAPI() {
         }
     }
 
+    private suspend fun fetchShortHtml(url: String, referer: String = "$mainUrl/"): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val shortClient = buildClient().newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url(relayUrl(url))
+                    .header("User-Agent", ua)
+                    .header("Referer", referer)
+                    .header("Accept", "text/html,application/xhtml+xml,*/*")
+                    .build()
+                shortClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    resp.body?.string()
+                }
+            }.getOrNull()
+        }
+
     private suspend fun tryUnpackEmbed(embedUrl: String, referer: String): List<String> {
-        val html = fetchHtml(embedUrl, referer) ?: return emptyList()
+        if (embedUrl.contains('#') ||
+            embedUrl.contains("abyss", true) ||
+            embedUrl.contains("player4me", true) ||
+            embedUrl.contains("embed4me", true)
+        ) {
+            return emptyList()
+        }
+        val html = fetchShortHtml(embedUrl, referer) ?: return emptyList()
         val mediaRx = Regex(
             """https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""",
             RegexOption.IGNORE_CASE
@@ -508,12 +541,44 @@ class LustFocusProvider : MainAPI() {
                                     resultMsg: Message?
                                 ): Boolean = false
                             }
+                            alpha = 0f
                             webViewClient = object : WebViewClient() {
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     if (!url.isNullOrBlank() && url.startsWith("http", true)) {
                                         currentUrlRef.set(url)
+                                        LfLog.log("SniffPage", url)
                                         if (!destroyed.get()) view?.evaluateJavascript(sniffJs, null)
                                     }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        val desc = if (Build.VERSION.SDK_INT >= 23) error?.description?.toString() else "err"
+                                        LfLog.error("SniffErr", "$desc -> ${request.url}")
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        LfLog.error("SniffHttp", "${errorResponse?.statusCode} -> ${request.url}")
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    LfLog.error("SniffSSL", "${error?.primaryError} -> ${error?.url}")
+                                    handler?.cancel()
                                 }
 
                                 override fun shouldOverrideUrlLoading(
@@ -533,9 +598,12 @@ class LustFocusProvider : MainAPI() {
                                     val rh = request?.requestHeaders.orEmpty()
                                     val accept = rh.entries.firstOrNull { it.key.equals("Accept", true) }
                                         ?.value?.lowercase(Locale.ROOT).orEmpty()
+                                    val range = rh.entries.firstOrNull { it.key.equals("Range", true) }
+                                        ?.value?.lowercase(Locale.ROOT).orEmpty()
                                     val isMedia = accept.contains("mpegurl") ||
                                         accept.contains("dash+xml") ||
                                         accept.contains("video/") ||
+                                        range.startsWith("bytes=") ||
                                         mediaRx.containsMatchIn(u)
                                     if (
                                         u.startsWith("http", true) &&
@@ -560,7 +628,17 @@ class LustFocusProvider : MainAPI() {
                         }
                         wvRef.set(wv)
                         act.addContentView(wv, ViewGroup.LayoutParams(360, 240))
-                        wv.loadUrl(embedUrl, mapOf("Referer" to referer, "User-Agent" to ua))
+                        val safeSrc = embedUrl
+                            .replace("&", "&amp;")
+                            .replace("\"", "&quot;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
+                        val wrapperHtml =
+                            "<!doctype html><html><body style='margin:0;background:#000'>" +
+                                "<iframe src=\"$safeSrc\" width=\"360\" height=\"240\" " +
+                                "allow=\"autoplay; encrypted-media; fullscreen\" allowfullscreen " +
+                                "style=\"border:0\"></iframe></body></html>"
+                        wv.loadDataWithBaseURL(referer, wrapperHtml, "text/html", "UTF-8", null)
 
                         val task = object : Runnable {
                             override fun run() {
@@ -592,36 +670,38 @@ class LustFocusProvider : MainAPI() {
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
-    ): Boolean {
+    ): Boolean = coroutineScope {
         LfLog.reset()
         val meta = runCatching { JSONObject(data) }.getOrNull()
         val pageUrl = meta?.optString("url")?.takeIf { it.startsWith("http", true) } ?: data
         LfLog.log("Start", "loadLinks: $pageUrl")
 
-        val html = fetchHtml(pageUrl) ?: return false
+        val html = fetchHtml(pageUrl) ?: return@coroutineScope false
         val doc = Jsoup.parse(html, pageUrl)
         val pageTitle = meta?.optString("title")?.takeIf { it.isNotBlank() }
             ?: doc.selectFirst("div.data h1, h1")?.text()?.trim().orEmpty()
         val year = meta?.optInt("year", 0)?.takeIf { it > 1900 } ?: extractYear(pageTitle)
         val imdbId = meta?.optString("imdbId")?.takeIf { it.startsWith("tt") } ?: extractImdbId(doc)
 
-        // 1. Phụ đề song song: OpenSubtitles + SubDL + Wyzie + SubtitleCat + Groq LLM
-        val subCount = runCatching {
-            withTimeoutOrNull(75_000L) {
-                SubtitleFetcher.fetch(
-                    SubtitleFetcher.Query(
-                        imdbId = imdbId.takeIf { it.isNotBlank() },
-                        tmdbId = null,
-                        title = cleanSubTitle(pageTitle),
-                        year = year,
-                        season = null,
-                        episode = null,
-                        isSeries = false
-                    ),
-                    subtitleCallback
-                )
-            } ?: 0
-        }.onFailure { LfLog.error("Subs", it.message ?: "error") }.getOrDefault(0)
+        // 1. Phụ đề chạy song song (không chặn quá trình lấy link video)
+        val subsJob = async(Dispatchers.IO) {
+            runCatching {
+                withTimeoutOrNull(45_000L) {
+                    SubtitleFetcher.fetch(
+                        SubtitleFetcher.Query(
+                            imdbId = imdbId.takeIf { it.isNotBlank() },
+                            tmdbId = null,
+                            title = cleanSubTitle(pageTitle),
+                            year = year,
+                            season = null,
+                            episode = null,
+                            isSeries = false
+                        ),
+                        subtitleCallback
+                    )
+                } ?: 0
+            }.onFailure { LfLog.error("Subs", it.message ?: "error") }.getOrDefault(0)
+        }
 
         // 2. Lấy tất cả server qua DooPlay admin-ajax.php (fallback iframe trên trang)
         val embeds = Collections.synchronizedList(ArrayList<Pair<String, String>>())
@@ -743,6 +823,10 @@ class LustFocusProvider : MainAPI() {
             }
         }
 
+        val count = totalLinks.get()
+        val waitMs = if (count > 0) 8_000L else 20_000L
+        val subCount = withTimeoutOrNull(waitMs) { subsJob.await() } ?: 0
+
         // 4. AutoSub AI khi bắt được HLS .m3u8
         val hls = firstHls.get()
         val ctx = AutoSub.appContext ?: LfPrefs.getAppContext()
@@ -757,8 +841,6 @@ class LustFocusProvider : MainAPI() {
             }
         }
 
-        val count = totalLinks.get()
         LfLog.log("Done", "Đã nạp $count link & $subCount phụ đề cho '$pageTitle'")
-        return count > 0
+        count > 0
     }
-}
