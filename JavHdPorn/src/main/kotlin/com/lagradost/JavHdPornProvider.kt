@@ -1138,8 +1138,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
         val totalLinks = AtomicInteger(0)
         val seenUrls = HashSet<String>()
         val failedLinks = ArrayList<ExtractorLink>()
-suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<String, String>> {
-            val proxyClient = buildClient(connectSec = 8, readSec = 60)
+        val proxyClient = buildClient(connectSec = 8, readSec = 60)
             .newBuilder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .build()
@@ -1186,12 +1185,34 @@ suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<Stri
                 JhpLog.log("LinkSkip", "$tag (probe fail) -> $url")
             }
         }
+
+        suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<String, String>> {
+            val embHtml = fetchHtml(embUrl, referer = pageRef, allowWebView = false) ?: return emptyList()
+            val found = LinkedHashMap<String, String>()
+
+            val pairRx1 = Regex(
+                """["'](?:file|src|url)["']\s*:\s*["'](https?:[^"']+)["'][^\}]{0,160}["'](?:label|res|quality|name)["']\s*:\s*["']([^"']{1,12})["']""",
+                RegexOption.IGNORE_CASE
+            )
+            val pairRx2 = Regex(
+                """["'](?:label|res|quality|name)["']\s*:\s*["']([^"']{1,12})["'][^\}]{0,160}["'](?:file|src|url)["']\s*:\s*["'](https?:[^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            for (m in pairRx1.findAll(embHtml)) {
+                val u = m.groupValues[1].replace("\\/", "/")
+                val q = m.groupValues[2].trim()
+                if (u.startsWith("http", true) && blockedAds.none { u.contains(it, true) }) {
+                    found.putIfAbsent(u, q)
+                }
+            }
+            for (m in pairRx2.findAll(embHtml)) {
+                val q = m.groupValues[1].trim()
+                val u = m.groupValues[2].replace("\\/", "/")
                 if (u.startsWith("http", true) && blockedAds.none { u.contains(it, true) }) {
                     found.putIfAbsent(u, q)
                 }
             }
 
-            // 2. Thẻ <source src="..." label/size/res="...">
             val embDoc = Jsoup.parse(embHtml, embUrl)
             for (src in embDoc.select("source[src], source[data-src]")) {
                 val raw = src.attr("src").ifBlank { src.attr("data-src") }
@@ -1202,7 +1223,6 @@ suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<Stri
                 }
             }
 
-            // 3. Quét thêm URL mp4/m3u8 có nhãn chất lượng trong trang embed
             for (u in scanMediaInText(embHtml)) {
                 if (blockedAds.any { u.contains(it, true) } || junkHints.any { u.contains(it, true) }) continue
                 val q = Regex("""(1080p|720p|480p|360p)""", RegexOption.IGNORE_CASE)
@@ -1214,28 +1234,6 @@ suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<Stri
                 JhpLog.log("Qualities", "embed=$embUrl count=${found.size} labels=${found.values}")
             }
             return found.entries.map { it.value to it.key }
-        }
-        suspend fun emitLink(label: String, url: String, referer: String, hdrs: Map<String, String>? = null) {
-            if (!url.startsWith("http", true) || !seenUrls.add(url)) return
-            val (ok, isM3u8, finalHeaders) = probeWorkingHeaders(url, referer, hdrs)
-            val link = newExtractorLink(
-                source = name,
-                name = "$label • ${if (isM3u8) "HLS" else "MP4"}",
-                url = url,
-                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-            ) {
-                this.referer = finalHeaders["Referer"].orEmpty()
-                this.quality = Qualities.P720.value
-                this.headers = finalHeaders
-            }
-            if (ok) {
-                totalLinks.incrementAndGet()
-                callback.invoke(link)
-                JhpLog.log("LinkOK", "$label -> $url")
-            } else {
-                failedLinks.add(link)
-                JhpLog.log("LinkSkip", "$label (probe fail) -> $url")
-            }
         }
 
         // 1. Chỉ quét trong khung player (không quét nhầm clip preview phim liên quan)
@@ -1380,6 +1378,13 @@ suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<Stri
                             JhpLog.log("ExtractOK", "$label -> ${link.url}")
                         }
                     }
+                }
+            }
+
+            if (totalLinks.get() == before) {
+                val multi = fetchEmbedQualities(embUrl, data)
+                for ((qLabel, qUrl) in multi) {
+                    emitLink(label, qUrl, embUrl, qLabel = qLabel)
                 }
             }
 
