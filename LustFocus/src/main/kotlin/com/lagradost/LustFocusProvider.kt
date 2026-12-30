@@ -844,3 +844,4 @@ class LustFocusProvider : MainAPI() {
         LfLog.log("Done", "Đã nạp $count link & $subCount phụ đề cho '$pageTitle'")
         count > 0
     }
+}    
