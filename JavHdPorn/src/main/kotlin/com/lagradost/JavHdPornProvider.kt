@@ -1138,7 +1138,83 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
         val totalLinks = AtomicInteger(0)
         val seenUrls = HashSet<String>()
         val failedLinks = ArrayList<ExtractorLink>()
+suspend fun fetchEmbedQualities(embUrl: String, pageRef: String): List<Pair<String, String>> {
+            val proxyClient = buildClient(connectSec = 8, readSec = 60)
+            .newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
 
+        fun qualityValue(label: String): Int = when {
+            label.contains("1080") -> Qualities.P1080.value
+            label.contains("720") -> Qualities.P720.value
+            label.contains("480") -> Qualities.P480.value
+            label.contains("360") -> Qualities.P360.value
+            else -> Qualities.Unknown.value
+        }
+
+        suspend fun emitLink(
+            label: String,
+            url: String,
+            referer: String,
+            hdrs: Map<String, String>? = null,
+            qLabel: String = ""
+        ) {
+            if (!url.startsWith("http", true) || !seenUrls.add(url)) return
+            val (ok, isM3u8, finalHeaders) = probeWorkingHeaders(url, referer, hdrs)
+            val useProxy = ok && !isM3u8
+            val playUrl = if (useProxy) LocalStreamProxy.register(url, finalHeaders, proxyClient) else url
+            val tag = listOf(label, qLabel.ifBlank { null }, if (isM3u8) "HLS" else if (useProxy) "MP4-P" else "MP4")
+                .filterNotNull()
+                .joinToString(" • ")
+
+            val link = newExtractorLink(
+                source = name,
+                name = tag,
+                url = playUrl,
+                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            ) {
+                this.referer = if (useProxy) "" else finalHeaders["Referer"].orEmpty()
+                this.quality = qualityValue(qLabel.ifBlank { "720" })
+                this.headers = if (useProxy) emptyMap() else finalHeaders
+            }
+            if (ok) {
+                totalLinks.incrementAndGet()
+                callback.invoke(link)
+                JhpLog.log("LinkOK", "$tag -> ${if (useProxy) "LOCAL_PROXY" else url}")
+            } else {
+                failedLinks.add(link)
+                JhpLog.log("LinkSkip", "$tag (probe fail) -> $url")
+            }
+        }
+                if (u.startsWith("http", true) && blockedAds.none { u.contains(it, true) }) {
+                    found.putIfAbsent(u, q)
+                }
+            }
+
+            // 2. Thẻ <source src="..." label/size/res="...">
+            val embDoc = Jsoup.parse(embHtml, embUrl)
+            for (src in embDoc.select("source[src], source[data-src]")) {
+                val raw = src.attr("src").ifBlank { src.attr("data-src") }
+                val u = absoluteUrl(raw, embUrl)
+                val q = src.attr("label").ifBlank { src.attr("res") }.ifBlank { src.attr("size") }
+                if (u.startsWith("http", true) && blockedAds.none { u.contains(it, true) }) {
+                    found.putIfAbsent(u, q)
+                }
+            }
+
+            // 3. Quét thêm URL mp4/m3u8 có nhãn chất lượng trong trang embed
+            for (u in scanMediaInText(embHtml)) {
+                if (blockedAds.any { u.contains(it, true) } || junkHints.any { u.contains(it, true) }) continue
+                val q = Regex("""(1080p|720p|480p|360p)""", RegexOption.IGNORE_CASE)
+                    .find(u)?.groupValues?.get(1).orEmpty()
+                found.putIfAbsent(u, q)
+            }
+
+            if (found.isNotEmpty()) {
+                JhpLog.log("Qualities", "embed=$embUrl count=${found.size} labels=${found.values}")
+            }
+            return found.entries.map { it.value to it.key }
+        }
         suspend fun emitLink(label: String, url: String, referer: String, hdrs: Map<String, String>? = null) {
             if (!url.startsWith("http", true) || !seenUrls.add(url)) return
             val (ok, isM3u8, finalHeaders) = probeWorkingHeaders(url, referer, hdrs)
