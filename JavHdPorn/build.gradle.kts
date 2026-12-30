@@ -1,4 +1,4 @@
-version = 4
+version = 5
 
 cloudstream {
     description = "JavHdPorn - DoH/Relay/Proxy + WebView vượt Cloudflare (không kèm phụ đề tự động)."
