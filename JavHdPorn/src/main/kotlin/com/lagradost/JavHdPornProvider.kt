@@ -61,7 +61,8 @@ class JavHdPornProvider : MainAPI() {
     private val blockedAds = listOf(
         "magsrv.com", "exoclick", "tsyndicate", "realsrv", "doubleclick",
         "juicyads", "popads", "adserver", "googlesyndication", "stripchat",
-        "chaturbate", "bongacams", "trafficjunky", "twinrdengine"
+        "chaturbate", "bongacams", "trafficjunky", "twinrdengine",
+        "tesorf.com", "pixovent.online", "newfeed.my", "20rm.com", "s8ey.com", "afu.php"
     )
 
     private val junkHints = listOf(
@@ -729,7 +730,18 @@ class JavHdPornProvider : MainAPI() {
                                 ): Boolean {
                                     val u = request?.url?.toString().orEmpty()
                                     if (!u.startsWith("http", true)) return true
-                                    return blockedAds.any { u.contains(it, true) }
+                                    if (blockedAds.any { u.contains(it, true) }) return true
+                                    if (!useIframe && request?.isForMainFrame == true) {
+                                        val origHost = android.net.Uri.parse(embedUrl).host.orEmpty()
+                                        val nextHost = request.url?.host.orEmpty()
+                                        if (origHost.isNotBlank() && nextHost.isNotBlank() &&
+                                            !nextHost.equals(origHost, true)
+                                        ) {
+                                            JhpLog.log("BlockNav", "$u")
+                                            return true
+                                        }
+                                    }
+                                    return false
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -880,6 +892,55 @@ class JavHdPornProvider : MainAPI() {
         }
         val diagPlayer = playerNodes.map { "${it.tagName()}#${it.id()}.${it.className().take(30)}" }.take(4)
         JhpLog.log("Diag", "players=$diagPlayer videos=${doc.select("video").size} iframes=${doc.select("iframe").size}")
+        // Log cấu trúc thật của khung player + tự giải mã base64/noscript nếu có
+        val vpHtml = doc.selectFirst("#video-player, .responsive-player")?.outerHtml().orEmpty()
+        if (vpHtml.isNotBlank()) {
+            JhpLog.log("PlayerHTML", vpHtml.replace(Regex("\\s+"), " ").take(900))
+        }
+        val extraScripts = doc.select("script:not([src])").map { it.data() }.filter { code ->
+            code.contains("video-player", true) ||
+                code.contains("responsive-player", true) ||
+                code.contains("admin-ajax", true) ||
+                code.contains("atob(", true) ||
+                code.contains("embed", true) ||
+                code.contains("pornfhd", true) ||
+                code.contains("1024cdn", true)
+        }
+        for ((i, sc) in extraScripts.take(3).withIndex()) {
+            JhpLog.log("PlayerJS#$i", sc.replace(Regex("\\s+"), " ").take(600))
+            for (m in Regex("""atob\(['"]([A-Za-z0-9+/=]{16,})['"]\)""").findAll(sc)) {
+                val decoded = runCatching {
+                    String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8)
+                }.getOrNull().orEmpty()
+                if (decoded.isNotBlank()) {
+                    JhpLog.log("Atob", decoded.take(300))
+                    for (u in scanMediaInText(decoded)) emitLink("Atob", u, data)
+                    Regex("""src=['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE)
+                        .findAll(decoded)
+                        .map { it.groupValues[1] }
+                        .filter { blockedAds.none { ad -> it.contains(ad, true) } }
+                        .forEach {
+                            val full = absoluteUrl(it, data)
+                            if (full.contains(".m3u8", true) || full.contains(".mp4", true)) {
+                                emitLink("AtobMedia", full, data)
+                            } else {
+                                embeds.add(full)
+                            }
+                        }
+                }
+            }
+        }
+        for (ns in doc.select("#video-player noscript, .responsive-player noscript, noscript")) {
+            val inner = ns.data()
+            if (inner.contains("iframe", true) || inner.contains("video", true)) {
+                for (u in scanMediaInText(inner)) emitLink("NoScript", u, data)
+                Regex("""src=['"]((?:https?:)?//[^'"]+)['"]""", RegexOption.IGNORE_CASE)
+                    .findAll(inner)
+                    .map { absoluteUrl(it.groupValues[1], data) }
+                    .filter { it.startsWith("http", true) && blockedAds.none { ad -> it.contains(ad, true) } }
+                    .forEach { embeds.add(it) }
+            }
+        }
 
         // 2. Gom các iframe / embed URL
         val embeds = LinkedHashSet<String>()
