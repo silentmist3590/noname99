@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
 import org.json.JSONArray
@@ -65,7 +66,9 @@ class JavHdPornProvider : MainAPI() {
         "juicyads", "popads", "adserver", "googlesyndication", "stripchat",
         "chaturbate", "bongacams", "trafficjunky", "twinrdengine",
         "tesorf.com", "pixovent.online", "newfeed.my", "20rm.com", "s8ey.com", "afu.php",
-        "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com", "bitesizedability.com", "popscript"
+        "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com", "bitesizedability.com", "popscript",
+       "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com", "bitesizedability.com", "popscript",
+        "096a2370ce.1f7bf4fd04.com", "brinkhertzunjustly.com", "bestcrongreenfunnel.com"
     )
 
     private val junkHints = listOf(
@@ -1030,33 +1033,40 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val embOrg = originOf(embedUrl)
         val mediaRoot = rootOriginOf(mediaUrl)
-        val cookie = runCatching { CookieManager.getInstance().getCookie(mediaUrl) }.getOrNull().orEmpty()
 
+        val resolvedUa = initialHdrs?.entries
+            ?.firstOrNull { it.key.equals("User-Agent", true) }
+            ?.value?.takeIf { it.isNotBlank() }
+            ?: ua
+        val chromeMajor = Regex("""Chrome/(\d+)""").find(resolvedUa)?.groupValues?.get(1) ?: "137"
+
+        // Đồng bộ UA desktop + sec-ch-ua* (bỏ Android WebView/Cookie/Accept-Encoding thủ công)
         val base = LinkedHashMap<String, String>()
-        initialHdrs?.forEach { (k, v) ->
-            if (k.equals("User-Agent", true) || k.equals("Accept", true) || k.startsWith("sec-ch-ua", true)) {
-                base[k] = v
-            }
-        }
-        if (base.keys.none { it.equals("User-Agent", true) }) base["User-Agent"] = ua
-        if (base.keys.none { it.equals("Accept", true) }) base["Accept"] = "*/*"
-        if (cookie.isNotBlank()) base["Cookie"] = cookie
+        base["User-Agent"] = resolvedUa
+        base["Accept"] = "*/*"
+        base["Accept-Language"] = "vi-VN,vi;q=0.9,en-US;q=0.6,en;q=0.5"
+        base["sec-ch-ua"] = "\"Google Chrome\";v=\"$chromeMajor\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$chromeMajor\""
+        base["sec-ch-ua-mobile"] = "?0"
+        base["sec-ch-ua-platform"] = "\"Windows\""
+        base["Sec-Fetch-Site"] = "cross-site"
+        base["Sec-Fetch-Mode"] = "cors"
+        base["Sec-Fetch-Dest"] = "empty"
 
         val combos = listOf(
-            "" to embOrg,                 // Giống hệt WebView: không Referer + Origin=video.javhdporn.net
-            "$embOrg/" to embOrg,         // Cả Referer + Origin của embed
-            "$mediaRoot/" to mediaRoot,   // Root domain của CDN (maxstream.org)
+            "" to embOrg,                 // Không Referer + Origin của player (khớp mẫu 200 OK)
+            "$embOrg/" to embOrg,         // Cả Referer + Origin của player
+            "$mediaRoot/" to mediaRoot,   // Root domain của CDN
             "" to ""                      // Không Referer, không Origin
         )
         val client = buildClient(connectSec = 4, readSec = 5)
+            .newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
         val report = ArrayList<String>()
         for ((ref, org) in combos) {
             val h = LinkedHashMap(base)
             if (ref.isNotBlank()) h["Referer"] = ref
             if (org.isNotBlank()) h["Origin"] = org
-            h["Sec-Fetch-Dest"] = "empty"
-            h["Sec-Fetch-Mode"] = "cors"
-            h["Sec-Fetch-Site"] = "cross-site"
             val reqB = Request.Builder().url(mediaUrl)
             h.forEach { (k, v) -> reqB.header(k, v) }
             if (!mediaUrl.contains(".m3u8", true)) reqB.header("Range", "bytes=0-1023")
