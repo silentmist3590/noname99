@@ -80,6 +80,8 @@ class JavHdPornProvider : MainAPI() {
         "$mainUrl/?filter=popular" to "Phổ biến",
         "$mainUrl/?filter=longest" to "Thời lượng dài",
         "$mainUrl/?filter=random" to "Ngẫu nhiên"
+        "$mainUrl/v5/category/censored/english-subtitle" to "Engsub"
+        "$mainUrl/v1/category/amateur" to "Amateur"
     )
 
     private val jsonDoh = object : Dns {
