@@ -567,6 +567,7 @@ class JavHdPornProvider : MainAPI() {
                 val wvRef = AtomicReference<WebView?>(null)
                 val currentUrlRef = AtomicReference(embedUrl)
                 val subHosts = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+                val capturedOnce = AtomicBoolean(false)
                 val mediaRx = Regex(
                     """\.(?:m3u8|mp4|webm)(\?|$|#)|master\.txt|playlist\.txt|/playlist(?:[/?#]|$)|/manifest(?:[/?#]|$)|/hls/""",
                     RegexOption.IGNORE_CASE
@@ -622,6 +623,7 @@ class JavHdPornProvider : MainAPI() {
                                     return of.apply(this, arguments).then(function(r){
                                         try {
                                             var ct = (r.headers && r.headers.get('content-type') || '').toLowerCase();
+                                            if (u.indexOf('m3u8') !== -1 || u.indexOf('maxstream') !== -1) b.onLog('fetch ' + r.status + ' ' + u.slice(0, 70));
                                             if (ct.indexOf('mpegurl') !== -1 && u) b.onMedia(u);
                                             if (ct.indexOf('text') !== -1 || ct.indexOf('json') !== -1 || ct.indexOf('mpegurl') !== -1) {
                                                 r.clone().text().then(function(x){ scan(x, r.url || u); }).catch(function(){});
@@ -641,6 +643,7 @@ class JavHdPornProvider : MainAPI() {
                                         try {
                                             var u = self.responseURL || self.__jhpU || '';
                                             var ct = (self.getResponseHeader('content-type') || '').toLowerCase();
+                                            if (u.indexOf('m3u8') !== -1 || u.indexOf('maxstream') !== -1) b.onLog('xhr ' + self.status + ' ' + u.slice(0, 70));
                                             if (ct.indexOf('mpegurl') !== -1 && u) b.onMedia(u);
                                             if ((!self.responseType || self.responseType === 'text') && self.responseText) scan(self.responseText, u);
                                         } catch(_e){}
@@ -659,6 +662,9 @@ class JavHdPornProvider : MainAPI() {
 
                 val bridge = object {
                     @JavascriptInterface
+                    fun onLog(msg: String?) {
+                        if (!msg.isNullOrBlank()) JhpLog.log("WvNet", msg.take(300))
+                    }
                     fun onMedia(u: String?) {
                         val url = u?.trim().orEmpty()
                         if (url.startsWith("http", true) &&
@@ -810,10 +816,25 @@ class JavHdPornProvider : MainAPI() {
                                         JhpLog.log("SniffReq", "url=${u.take(80)} | rh=${rh.entries.joinToString("; ") { "${it.key}=${it.value.take(60)}" }} | subHosts=$subHosts")
                                         val hdrs = LinkedHashMap<String, String>()
                                         hdrs["User-Agent"] = ua
-                                        hdrs["Referer"] = ref
-                                        if (org.isNotBlank()) hdrs["Origin"] = org
-                                        if (subHosts.isNotEmpty()) hdrs["X-SubHosts"] = subHosts.joinToString(",")
-                                        finish(u to hdrs)
+                                        rh.forEach { (k, v) ->
+                                            if (k.equals("Origin", true) ||
+                                                k.equals("Referer", true) ||
+                                                k.equals("Accept", true) ||
+                                                k.startsWith("sec-ch-ua", true)
+                                            ) {
+                                                hdrs[k] = v
+                                            }
+                                        }
+                                        if (hdrs.keys.none { it.equals("Accept", true) }) hdrs["Accept"] = "*/*"
+                                        if (hdrs.keys.none { it.equals("Origin", true) }) {
+                                            val eo = originOf(embedUrl)
+                                            if (eo.isNotBlank()) hdrs["Origin"] = eo
+                                        }
+                                        JhpLog.log("SniffReq", "url=${u.take(80)} | keys=${hdrs.keys}")
+                                        if (capturedOnce.compareAndSet(false, true)) {
+                                            // Đợi 1.8s để WebView kịp ghi status thật (200 hay 403) của master.m3u8
+                                            main.postDelayed({ finish(u to hdrs) }, 1_800L)
+                                        }
                                     }
                                     return null
                                 }
@@ -972,7 +993,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                             if (full.startsWith("http", true)) out.add(full)
                         }
                     }
-                    JhpLog.log("API-Reserve", "count=${out.size}")
+                    JhpLog.log("API-Reserve", "count=${out.size} raw=${raw.take(300)}")
                 }
             }
         }.onFailure {
@@ -995,23 +1016,53 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
         initialHdrs: Map<String, String>?
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val embOrg = originOf(embedUrl)
-        val mediaOrg = originOf(mediaUrl)
         val mediaRoot = rootOriginOf(mediaUrl)
-        val mainRoot = rootOriginOf(mainUrl)
-        val subHosts = initialHdrs?.get("X-SubHosts").orEmpty().split(",").filter { it.startsWith("http", true) }
         val cookie = runCatching { CookieManager.getInstance().getCookie(mediaUrl) }.getOrNull().orEmpty()
 
-        val candidates = ArrayList<Map<String, String>>()
-        fun addCand(ref: String, org: String) {
-            val m = LinkedHashMap<String, String>()
-            m["User-Agent"] = ua
-            if (ref.isNotBlank()) m["Referer"] = ref
-            if (org.isNotBlank()) m["Origin"] = org
-            if (cookie.isNotBlank()) m["Cookie"] = cookie
-            if (candidates.none { it["Referer"] == m["Referer"] && it["Origin"] == m["Origin"] }) {
-                candidates.add(m)
+        val base = LinkedHashMap<String, String>()
+        initialHdrs?.forEach { (k, v) ->
+            if (k.equals("User-Agent", true) || k.equals("Accept", true) || k.startsWith("sec-ch-ua", true)) {
+                base[k] = v
             }
         }
+        if (base.keys.none { it.equals("User-Agent", true) }) base["User-Agent"] = ua
+        if (base.keys.none { it.equals("Accept", true) }) base["Accept"] = "*/*"
+        if (cookie.isNotBlank()) base["Cookie"] = cookie
+
+        val combos = listOf(
+            "" to embOrg,                 // Giống hệt WebView: không Referer + Origin=video.javhdporn.net
+            "$embOrg/" to embOrg,         // Cả Referer + Origin của embed
+            "$mediaRoot/" to mediaRoot,   // Root domain của CDN (maxstream.org)
+            "" to ""                      // Không Referer, không Origin
+        )
+        val client = buildClient(connectSec = 4, readSec = 5)
+        val report = ArrayList<String>()
+        for ((ref, org) in combos) {
+            val h = LinkedHashMap(base)
+            if (ref.isNotBlank()) h["Referer"] = ref
+            if (org.isNotBlank()) h["Origin"] = org
+            val reqB = Request.Builder().url(mediaUrl)
+            h.forEach { (k, v) -> reqB.header(k, v) }
+            if (!mediaUrl.contains(".m3u8", true)) reqB.header("Range", "bytes=0-1023")
+            val ok = runCatching {
+                client.newCall(reqB.build()).execute().use { resp ->
+                    report.add("${ref.ifBlank { "NONE" }}|${org.ifBlank { "NONE" }}=${resp.code}")
+                    if (resp.code !in 200..299) return@use false
+                    if (mediaUrl.contains(".m3u8", true)) {
+                        resp.body?.string()?.take(200).orEmpty().contains("#EXTM3U")
+                    } else true
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                JhpLog.log("ProbeOK", "ref=${h["Referer"] ?: "NONE"} org=${h["Origin"] ?: "NONE"}")
+                return@withContext h
+            }
+        }
+        JhpLog.log("ProbeFail", report.joinToString(" | ").take(600))
+        val fallback = LinkedHashMap(base)
+        if (embOrg.isNotBlank()) fallback["Origin"] = embOrg
+        fallback
+    }
 
         // 1. Mọi host iframe con bắt được trong WebView (nếu có)
         for (sh in subHosts) {
