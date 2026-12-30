@@ -1044,12 +1044,7 @@ private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): S
                 embeds.add(full)
             }
         }
-        val navUrls = doc.select("nav a[href], header a[href], .menu a[href]")
-            .map { absoluteUrl(it.attr("href"), data) }
-            .filter { it.contains("javhdporn.net", true) && (it.contains("/category/") || it.contains("filter=")) }
-            .distinct().take(15)
-        JhpLog.log("NavLinks", navUrls.joinToString(" | ").take(1000))
-        }
+        
         val extraScripts = doc.select("script:not([src])").map { it.data() }.filter { code ->
             code.contains("video-player", true) ||
                 code.contains("responsive-player", true) ||
