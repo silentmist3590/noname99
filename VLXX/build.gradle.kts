@@ -37,4 +37,6 @@ dependencies {
     compileOnly("com.github.recloudstream:cloudstream:-SNAPSHOT")
     implementation("org.jsoup:jsoup:1.17.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Required by VLXXProvider: withContext, Dispatchers and CancellationException.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
