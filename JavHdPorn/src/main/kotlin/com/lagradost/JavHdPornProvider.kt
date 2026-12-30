@@ -29,9 +29,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import org.json.JSONArray
 import org.json.JSONTokener
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -78,11 +80,13 @@ class JavHdPornProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Mới nhất",
-        "$mainUrl/v5/category/censored/english-subtitle/" to "Engsub",
+        "$mainUrl/v5/category/censored/english-subtitle/" to "English Sub",
+        "$mainUrl/v3/category/censored/" to "Censored",
+        "$mainUrl/v7/category/uncensored/" to "Uncensored",
+        "$mainUrl/v11/category/decensored/" to "Decensored",
         "$mainUrl/v1/category/amateur/" to "Amateur",
-        "$mainUrl/?filter=popular" to "Phổ biến",
-        "$mainUrl/?filter=longest" to "Thời lượng dài",
-        "$mainUrl/?filter=random" to "Ngẫu nhiên"
+        "$mainUrl/v3/category/uncensored/fc2-ppv/" to "FC2-PPV",
+        "$mainUrl/v9/category/chinese-subtitle/" to "Chinese Sub"
     )
 
     private val jsonDoh = object : Dns {
@@ -835,7 +839,123 @@ class JavHdPornProvider : MainAPI() {
             }
         }
     }
+private fun rc4Dex(videoId: String, b64: String, ver: String, isMpu: Boolean): String {
+        val salt = when {
+            isMpu && ver == "1" -> "QxLUF1bgIAdeQX"
+            isMpu && ver == "2" -> "SyntaxError"
+            else -> "_0x58fe15"
+        }
+        val key = Base64.encodeToString(
+            (videoId + salt).toByteArray(Charsets.ISO_8859_1),
+            Base64.NO_WRAP
+        ).reversed()
+        val data = Base64.decode(b64.trim(), Base64.DEFAULT)
+        val s = IntArray(256) { it }
+        var j = 0
+        for (i in 0 until 256) {
+            j = (j + s[i] + key[i % key.length].code) and 255
+            val t = s[i]
+            s[i] = s[j]
+            s[j] = t
+        }
+        val out = ByteArray(data.size)
+        var i = 0
+        j = 0
+        for (y in data.indices) {
+            i = (i + 1) and 255
+            j = (j + s[i]) and 255
+            val t = s[i]
+            s[i] = s[j]
+            s[j] = t
+            out[y] = ((data[y].toInt() and 0xFF) xor s[(s[i] + s[j]) and 255]).toByte()
+        }
+        return String(out, Charsets.ISO_8859_1)
+    }
 
+    private suspend fun resolveJhpMpu(
+        doc: Document,
+        pageUrl: String
+    ): List<String> = withContext(Dispatchers.IO) {
+        val vp = doc.selectFirst("#video-player") ?: return@withContext emptyList()
+        val videoId = doc.selectFirst("#video-player-area")?.attr("data-video-id")
+            ?.ifBlank { null }
+            ?: doc.selectFirst("[data-video-id]")?.attr("data-video-id")?.trim().orEmpty()
+        val mpu = vp.attr("data-mpu").trim()
+        val ver = vp.attr("data-ver").trim().ifBlank { "2" }
+        if (videoId.isBlank() || mpu.isBlank()) {
+            JhpLog.log("MPU", "Thiếu videoId='$videoId' hoặc mpu len=${mpu.length}")
+            return@withContext emptyList()
+        }
+
+        val sources = runCatching { rc4Dex(videoId, mpu, ver, isMpu = true) }.getOrNull().orEmpty()
+        if (sources.isBlank()) {
+            JhpLog.error("MPU", "Giải mã data-mpu rỗng")
+            return@withContext emptyList()
+        }
+        JhpLog.log("MPU", "id=$videoId ver=$ver decoded=${sources.take(120)}")
+
+        val cookieHeader = runCatching { CookieManager.getInstance().getCookie(pageUrl) }.getOrNull().orEmpty()
+        val body = FormBody.Builder()
+            .add("sources", sources)
+            .add("ver", "2")
+            .build()
+        val reqB = Request.Builder()
+            .url(relayUrl("$mainUrl/api/play/"))
+            .post(body)
+            .header("User-Agent", ua)
+            .header("Referer", pageUrl)
+            .header("Origin", mainUrl)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
+        if (cookieHeader.isNotBlank()) reqB.header("Cookie", cookieHeader)
+
+        val out = LinkedHashSet<String>()
+        runCatching {
+            buildClient(connectSec = 8, readSec = 12).newCall(reqB.build()).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    JhpLog.error("API", "HTTP ${resp.code} -> ${txt.take(200)}")
+                    return@use
+                }
+                val json = JSONObject(txt)
+                if (!json.optBoolean("status", false)) {
+                    JhpLog.error("API", "status=false -> ${txt.take(200)}")
+                    return@use
+                }
+                json.optString("data").takeIf { it.isNotBlank() }?.let { enc ->
+                    val raw = runCatching { rc4Dex(videoId, enc, ver, isMpu = false) }.getOrNull().orEmpty()
+                    val full = absoluteUrl(raw.trim(), pageUrl)
+                    if (full.startsWith("http", true)) {
+                        out.add(full)
+                        JhpLog.log("API-Main", full)
+                    }
+                }
+                json.optString("reserve").takeIf { it.isNotBlank() }?.let { enc ->
+                    val raw = runCatching { rc4Dex(videoId, enc, ver, isMpu = false) }.getOrNull().orEmpty()
+                    runCatching {
+                        val arr = JSONArray(raw)
+                        for (idx in 0 until arr.length()) {
+                            val item = arr.opt(idx)
+                            val s = when (item) {
+                                is String -> item
+                                is JSONObject -> item.optString("src")
+                                    .ifBlank { item.optString("link") }
+                                    .ifBlank { item.optString("url") }
+                                    .ifBlank { item.optString("file") }
+                                else -> ""
+                            }
+                            val full = absoluteUrl(s.trim(), pageUrl)
+                            if (full.startsWith("http", true)) out.add(full)
+                        }
+                    }
+                    JhpLog.log("API-Reserve", "count=${out.size}")
+                }
+            }
+        }.onFailure {
+            JhpLog.error("API", "Lỗi gọi /api/play/: ${it.message}")
+        }
+        out.toList()
+    }
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -905,24 +1025,25 @@ class JavHdPornProvider : MainAPI() {
         }
         val diagPlayer = playerNodes.map { "${it.tagName()}#${it.id()}.${it.className().take(30)}" }.take(4)
         JhpLog.log("Diag", "players=$diagPlayer videos=${doc.select("video").size} iframes=${doc.select("iframe").size}")
-        // Log cấu trúc thật của khung player + tự giải mã base64/noscript nếu có
         val embeds = LinkedHashSet<String>()
-        val vpHtml = doc.selectFirst("#video-player, .responsive-player")?.outerHtml().orEmpty()
-        if (vpHtml.isNotBlank()) {
-            JhpLog.log("PlayerHTML", vpHtml.replace(Regex("\\s+"), " ").take(900))
-            val vpEl = doc.selectFirst("#video-player")
-        if (vpEl != null) {
-            JhpLog.log("MPU", "ver=${vpEl.attr("data-ver")} len=${vpEl.attr("data-mpu").length}")
-        }
-        val jsSrcs = doc.select("script[src]")
-            .map { absoluteUrl(it.attr("src"), data) }
-            .filter {
-                it.contains("javhdporn", true) || it.contains("kingtube", true) ||
-                    it.contains("player", true) || it.contains("mpu", true) ||
-                    it.contains("wp-content", true)
+        // Giải mã data-mpu qua RC4 + POST /api/play/ (cơ chế chính của javhdporn.net)
+        for (u in resolveJhpMpu(doc, data)) {
+            if (blockedAds.none { u.contains(it, true) }) {
+                if (u.contains(".m3u8", true) || u.contains(".mp4", true)) {
+                    emitLink("API", u, data)
+                } else {
+                    embeds.add(u)
+                }
             }
-            .distinct()
-        JhpLog.log("Scripts", jsSrcs.joinToString(" | ").take(1400))
+        }
+        // Fallback nếu có server phụ ở .box-server .sr[data-link]
+        for (sr in doc.select(".box-server .sr[data-link]")) {
+            val raw = sr.attr("data-link").trim()
+            val full = absoluteUrl(raw, data)
+            if (full.startsWith("http", true) && blockedAds.none { full.contains(it, true) }) {
+                embeds.add(full)
+            }
+        }
         val navUrls = doc.select("nav a[href], header a[href], .menu a[href]")
             .map { absoluteUrl(it.attr("href"), data) }
             .filter { it.contains("javhdporn.net", true) && (it.contains("/category/") || it.contains("filter=")) }
