@@ -566,6 +566,7 @@ class JavHdPornProvider : MainAPI() {
                 val destroyed = AtomicBoolean(false)
                 val wvRef = AtomicReference<WebView?>(null)
                 val currentUrlRef = AtomicReference(embedUrl)
+                val subHosts = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
                 val mediaRx = Regex(
                     """\.(?:m3u8|mp4|webm)(\?|$|#)|master\.txt|playlist\.txt|/playlist(?:[/?#]|$)|/manifest(?:[/?#]|$)|/hls/""",
                     RegexOption.IGNORE_CASE
@@ -816,8 +817,7 @@ class JavHdPornProvider : MainAPI() {
                                     }
                                     return null
                                 }
-                                    return null
-                                }
+                                    
                             }
                         }
                         wvRef.set(wv)
