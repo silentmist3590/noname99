@@ -58,11 +58,12 @@ class JavHdPornProvider : MainAPI() {
     private val ua =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
 
-    private val blockedAds = listOf(
+   private val blockedAds = listOf(
         "magsrv.com", "exoclick", "tsyndicate", "realsrv", "doubleclick",
         "juicyads", "popads", "adserver", "googlesyndication", "stripchat",
         "chaturbate", "bongacams", "trafficjunky", "twinrdengine",
-        "tesorf.com", "pixovent.online", "newfeed.my", "20rm.com", "s8ey.com", "afu.php"
+        "tesorf.com", "pixovent.online", "newfeed.my", "20rm.com", "s8ey.com", "afu.php",
+        "dsehybrid.com", "growcdnssedge.com", "doppiocdn", "stripst.com"
     )
 
     private val junkHints = listOf(
@@ -77,12 +78,11 @@ class JavHdPornProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Mới nhất",
-        "$mainUrl/?filter=most-viewed" to "Xem nhiều nhất",
+        "$mainUrl/v5/category/censored/english-subtitle/" to "Engsub",
+        "$mainUrl/v1/category/amateur/" to "Amateur",
         "$mainUrl/?filter=popular" to "Phổ biến",
         "$mainUrl/?filter=longest" to "Thời lượng dài",
-        "$mainUrl/?filter=random" to "Ngẫu nhiên",
-        "$mainUrl/v5/category/censored/english-subtitle" to "Engsub",
-        "$mainUrl/v1/category/amateur" to "Amateur"
+        "$mainUrl/?filter=random" to "Ngẫu nhiên"
     )
 
     private val jsonDoh = object : Dns {
@@ -306,15 +306,21 @@ class JavHdPornProvider : MainAPI() {
 
     private fun extractImgUrl(el: Element?): String? {
         if (el == null) return null
+        val bestSrcset = el.attr("srcset")
+            .split(",")
+            .map { it.trim().substringBefore(" ") }
+            .lastOrNull { it.startsWith("http", true) || it.startsWith("//") }
+            .orEmpty()
         val cands = listOf(
+            bestSrcset,
             el.attr("data-src"),
             el.attr("data-original"),
             el.attr("data-lazy-src"),
             el.attr("data-thumb_url"),
-            el.attr("src"),
-            el.attr("srcset").substringBefore(" ").substringBefore(",")
+            el.attr("src")
         )
-        return cands.map { absoluteUrl(it) }.firstOrNull { it.startsWith("http", true) && !it.endsWith(".svg", true) }
+        return cands.map { absoluteUrl(it) }
+            .firstOrNull { it.startsWith("http", true) && !it.endsWith(".svg", true) }
     }
 
     private fun parseCards(doc: Document): List<SearchResponse> {
@@ -712,6 +718,13 @@ class JavHdPornProvider : MainAPI() {
                                 ) {
                                     if (request?.isForMainFrame == true) {
                                         JhpLog.error("SniffHttp", "${errorResponse?.statusCode} -> ${request.url}")
+                                        if (request?.isForMainFrame == true) {
+                                        val code = errorResponse?.statusCode ?: 0
+                                        JhpLog.error("SniffHttp", "$code -> ${request.url}")
+                                        if (!useIframe && code == 503) {
+                                            finish(null)
+                                        }
+                                    }
                                     }
                                 }
 
@@ -897,6 +910,24 @@ class JavHdPornProvider : MainAPI() {
         val vpHtml = doc.selectFirst("#video-player, .responsive-player")?.outerHtml().orEmpty()
         if (vpHtml.isNotBlank()) {
             JhpLog.log("PlayerHTML", vpHtml.replace(Regex("\\s+"), " ").take(900))
+            val vpEl = doc.selectFirst("#video-player")
+        if (vpEl != null) {
+            JhpLog.log("MPU", "ver=${vpEl.attr("data-ver")} len=${vpEl.attr("data-mpu").length}")
+        }
+        val jsSrcs = doc.select("script[src]")
+            .map { absoluteUrl(it.attr("src"), data) }
+            .filter {
+                it.contains("javhdporn", true) || it.contains("kingtube", true) ||
+                    it.contains("player", true) || it.contains("mpu", true) ||
+                    it.contains("wp-content", true)
+            }
+            .distinct()
+        JhpLog.log("Scripts", jsSrcs.joinToString(" | ").take(1400))
+        val navUrls = doc.select("nav a[href], header a[href], .menu a[href]")
+            .map { absoluteUrl(it.attr("href"), data) }
+            .filter { it.contains("javhdporn.net", true) && (it.contains("/category/") || it.contains("filter=")) }
+            .distinct().take(15)
+        JhpLog.log("NavLinks", navUrls.joinToString(" | ").take(1000))
         }
         val extraScripts = doc.select("script:not([src])").map { it.data() }.filter { code ->
             code.contains("video-player", true) ||
