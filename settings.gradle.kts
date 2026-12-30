@@ -8,6 +8,7 @@ include(":Clubcat3")
 include(":FullXCinema")
 include(":Fullxcinema")
 include(":Film1k")
+include(":LustFocus")
 
 pluginManagement {
     repositories {
