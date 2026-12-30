@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -346,6 +347,41 @@ class LustFocusProvider : MainAPI() {
             }.getOrNull()
         }
 
+    private fun decodeVoeJson(html: String): List<String> {
+        val rx = Regex(
+            """<script[^>]*type=["']application/json["'][^>]*>\s*\[\s*"([^"]{80,})"\s*]\s*</script>""",
+            RegexOption.IGNORE_CASE
+        )
+        val raw = rx.find(html)?.groupValues?.get(1) ?: return emptyList()
+        return runCatching {
+            val rot13 = buildString(raw.length) {
+                for (ch in raw) {
+                    val c = when (ch) {
+                        in 'A'..'Z' -> ('A'.code + (ch.code - 'A'.code + 13) % 26).toChar()
+                        in 'a'..'z' -> ('a'.code + (ch.code - 'a'.code + 13) % 26).toChar()
+                        else -> ch
+                    }
+                    append(c)
+                }
+            }
+            var cleaned = rot13
+            for (pat in listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")) {
+                cleaned = cleaned.replace(pat, "_")
+            }
+            cleaned = cleaned.replace("_", "")
+            val step1 = String(Base64.decode(cleaned, Base64.DEFAULT), Charsets.UTF_8)
+            val step2 = buildString(step1.length) {
+                for (ch in step1) append((ch.code - 3).toChar())
+            }.reversed()
+            val jsonStr = String(Base64.decode(step2, Base64.DEFAULT), Charsets.UTF_8)
+            val obj = JSONObject(jsonStr)
+            val out = ArrayList<String>()
+            obj.optString("source").takeIf { it.startsWith("http", true) }?.let { out.add(it) }
+            obj.optString("direct_access_url").takeIf { it.startsWith("http", true) }?.let { out.add(it) }
+            out
+        }.getOrDefault(emptyList())
+    }
+
     private suspend fun tryUnpackEmbed(embedUrl: String, referer: String): List<String> {
         if (embedUrl.contains('#') ||
             embedUrl.contains("abyss", true) ||
@@ -354,7 +390,22 @@ class LustFocusProvider : MainAPI() {
         ) {
             return emptyList()
         }
-        val html = fetchShortHtml(embedUrl, referer) ?: return emptyList()
+        var html = fetchShortHtml(embedUrl, referer) ?: return emptyList()
+
+        // Hỗ trợ mirror VOE chuyển hướng bằng JS thay vì HTTP 302
+        var voeLinks = decodeVoeJson(html)
+        if (voeLinks.isEmpty()) {
+            val jsRedir = Regex("""window\.location\.href\s*=\s*['"](https?://[^'"]+)['"]""")
+                .find(html)?.groupValues?.get(1)
+            if (jsRedir != null) {
+                fetchShortHtml(jsRedir, embedUrl)?.let {
+                    html = it
+                    voeLinks = decodeVoeJson(it)
+                }
+            }
+        }
+        if (voeLinks.isNotEmpty()) return voeLinks
+
         val mediaRx = Regex(
             """https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""",
             RegexOption.IGNORE_CASE
@@ -363,7 +414,11 @@ class LustFocusProvider : MainAPI() {
             """eval\(function\(p,a,c,k,e,[dr]\).*?\)\)""",
             RegexOption.DOT_MATCHES_ALL
         )
-        val junkHints = listOf("thumb", "preview", "trailer", "sample", "blank.mp4", "intro.mp4", "poster")
+        val junkHints = listOf(
+            "thumb", "preview", "trailer", "sample", "blank.mp4", "intro.mp4", "poster",
+            "test-videos.co.uk", "bigbuckbunny", "big_buck_bunny",
+            "commondatastorage.googleapis.com", "sample-videos.com", "mov_bbb"
+        )
         val found = LinkedHashSet<String>()
 
         fun scan(text: String) {
@@ -405,8 +460,9 @@ class LustFocusProvider : MainAPI() {
                 )
                 val skipHints = listOf(
                     "vast", "pre-roll", "preroll", "/ads/", "thumb", "preview", "trailer", "blank.mp4",
+                    "test-videos.co.uk", "bigbuckbunny", "big_buck_bunny", "sample-videos.com", "mov_bbb",
                     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".css", ".js", ".woff", ".ttf",
-                    ".vtt", ".srt", ".ts", ".m4s"
+                    ".vtt", ".srt", ".ass", ".ts", ".m4s"
                 )
                 val main = Handler(Looper.getMainLooper())
                 var tapTask: Runnable? = null
