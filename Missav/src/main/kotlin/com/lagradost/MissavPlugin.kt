@@ -8,7 +8,7 @@ import com.lagradost.cloudstream3.plugins.Plugin
 class MissavPlugin : Plugin() {
     override fun load(context: Context) {
         MissavLogger.init(context.applicationContext ?: context)
-        MissavLogger.reset() // Xóa log cũ khi plugin được load lại
+        MissavLogger.reset()
         registerMainAPI(MissavProvider())
     }
 }
