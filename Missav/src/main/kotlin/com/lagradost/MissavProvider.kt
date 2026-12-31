@@ -161,45 +161,49 @@ class MissavProvider : MainAPI() {
         )
     }
 
-    private suspend fun searchPage(query: String, page: Int): Pair<List<SearchResponse>, Boolean> {
+    private suspend fun searchResults(query: String): List<SearchResponse> {
         val normalizedQuery = query.trim().replace(Regex("\\s+"), " ")
-        if (normalizedQuery.isBlank()) return emptyList<SearchResponse>() to false
+        if (normalizedQuery.isBlank()) return emptyList()
 
-        val safePage = page.coerceAtLeast(1)
-        // Match MissAV's own search form: spaces become %20; a literal '+' typed
-        // by the user is preserved as %2B for combining multiple keywords.
+        // MissAV trả 12 video mỗi trang. CloudStream 4.5.2 chưa có API
+        // phân trang tìm kiếm, nên gộp tối đa 5 trang (60 kết quả) trong một lần.
+        val maxPages = 5
         val encodedQuery = URLEncoder.encode(normalizedQuery, "UTF-8")
             .replace("+", "%20")
-        val pageSuffix = if (safePage > 1) "?page=$safePage" else ""
-        val searchPath = "/en/search/$encodedQuery$pageSuffix"
+        val resultsByUrl = LinkedHashMap<String, SearchResponse>()
 
-        MissavLogger.logAndCopy(
-            "Search",
-            "Query='$normalizedQuery' | page=$safePage | URL: ${absoluteUrl(searchPath)}"
-        )
+        for (page in 1..maxPages) {
+            val pageSuffix = if (page > 1) "?page=$page" else ""
+            val searchPath = "/en/search/$encodedQuery$pageSuffix"
 
-        val response = fetchDirect(searchPath, "Search")
-            ?: return emptyList<SearchResponse>() to false
+            MissavLogger.logAndCopy(
+                "Search",
+                "Query='$normalizedQuery' | page=$page/$maxPages | URL: ${absoluteUrl(searchPath)}"
+            )
 
-        val results = parseVideoCards(response.document)
-        val hasNext = hasNextPage(response.document, safePage, results.size)
+            val response = fetchDirect(searchPath, "Search") ?: break
+            val pageResults = parseVideoCards(response.document)
 
-        MissavLogger.logAndCopy(
-            "Search",
-            "Page $safePage parsed ${results.size} video results | hasNext=$hasNext"
-        )
-        return results to hasNext
+            for (item in pageResults) {
+                if (!resultsByUrl.containsKey(item.url)) {
+                    resultsByUrl[item.url] = item
+                }
+            }
+
+            val hasNext = hasNextPage(response.document, page, pageResults.size)
+            MissavLogger.logAndCopy(
+                "Search",
+                "Page $page parsed ${pageResults.size} video results | total=${resultsByUrl.size} | hasNext=$hasNext"
+            )
+
+            if (!hasNext || pageResults.isEmpty()) break
+        }
+
+        return resultsByUrl.values.toList()
     }
 
-    // Backward-compatible first-page search.
     override suspend fun search(query: String): List<SearchResponse> =
-        searchPage(query, 1).first
-
-    // CloudStream paginated search: users can scroll to the next 12-result page.
-    override suspend fun search(query: String, page: Int): SearchResponseList {
-        val (results, hasNext) = searchPage(query, page)
-        return newSearchResponseList(results, hasNext)
-    }
+        searchResults(query)
 
     override suspend fun load(url: String): LoadResponse {
         MissavLogger.logAndCopy("Load", "Loading URL: $url")
