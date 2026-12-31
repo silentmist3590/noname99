@@ -5,10 +5,10 @@ plugins {
 }
 
 cloudstream {
-    description = "missav.live; API server trực tiếp, HLS proxy sửa segment BMP/PNG ngụy trang. Không tích hợp AutoSub."
+    description = "MissAV; danh mục và tìm kiếm phân trang; giữ nguyên local OkHttp HLS proxy."
     authors = listOf("silentmist3590")
     status = 1
-    version = 7
+    version = 8
     tvTypes = listOf("Movie", "NSFW")
     requiresResources = false
     language = "vi"
