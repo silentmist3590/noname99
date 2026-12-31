@@ -1,4 +1,4 @@
-package com.lagradost.missav
+package com.lagradost
 
 import android.content.ClipData
 import android.content.ClipboardManager
