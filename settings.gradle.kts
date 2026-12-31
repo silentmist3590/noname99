@@ -10,6 +10,7 @@ include(":Fullxcinema")
 include(":Film1k")
 include(":LustFocus")
 include(":VLXX")
+include(":Missav")
 
 pluginManagement {
     repositories {
