@@ -247,7 +247,7 @@ object HlsLocalProxy {
         val body = "$code $reason"
         val response = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: text/plain; charset=utf-8\r\n" +
-            "Content-Length: \${body.toByteArray(Charsets.UTF_8).size}\r\n" +
+            "Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n" +
             "Connection: close\r\n\r\n" +
             body
 
@@ -352,7 +352,7 @@ object HlsLocalProxy {
 
                         val responseHead = "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: application/vnd.apple.mpegurl; charset=utf-8\r\n" +
-                            "Content-Length: \${bytes.size}\r\n" +
+                            "Content-Length: ${bytes.size}\r\n" +
                             "Cache-Control: no-store\r\n" +
                             "Connection: close\r\n\r\n"
 
