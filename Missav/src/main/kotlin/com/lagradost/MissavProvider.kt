@@ -236,16 +236,34 @@ class MissavProvider : MainAPI() {
                 else -> Qualities.Unknown.value
             }
 
-            MissavLogger.logAndCopy("LoadLinks", "Source ${index + 1}: $qualityLabel | $normalized")
+            val useLocalProxy = isHls && !isCasting
+            val playUrl = if (useLocalProxy) {
+                runCatching { HlsLocalProxy.wrap(normalized, playHeaders) }
+                    .onFailure {
+                        MissavLogger.logAndCopy(
+                            "LoadLinks",
+                            "Local HLS proxy could not start: ${it.javaClass.simpleName} - ${it.message}"
+                        )
+                    }
+                    .getOrDefault(normalized)
+            } else {
+                normalized
+            }
+            val proxyActive = useLocalProxy && playUrl != normalized
+
+            MissavLogger.logAndCopy(
+                "LoadLinks",
+                "Source ${index + 1}: $qualityLabel | ${if (proxyActive) "local OkHttp proxy" else normalized}"
+            )
             callback(newExtractorLink(
                 source = name,
                 name = "$name $qualityLabel ${if (isHls) "(HLS)" else "(Direct)"}",
-                url = normalized,
+                url = playUrl,
                 type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             ) {
-                this.referer = "$mainUrl/"
+                this.referer = if (proxyActive) "" else "$mainUrl/"
                 this.quality = qualityVal
-                this.headers = playHeaders
+                this.headers = if (proxyActive) emptyMap() else playHeaders
             })
             sent++
         }
