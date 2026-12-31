@@ -199,8 +199,6 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("LoadLinks", "Processing data: ${data.length} characters")
 
         // MissAV stores the actual HLS URLs inside a packed JavaScript eval block.
-        // Decode the player assignments before scanning generic URLs so we do not
-        // accidentally return preview.mp4 clips from recommendation cards.
         val playerLinks = extractPlayerSourceUrls(data)
         val fallbackLinks = if (playerLinks.isNotEmpty()) playerLinks else extractAllVideoUrls(data)
         MissavLogger.logAndCopy("LoadLinks", "Found ${fallbackLinks.size} playable candidate(s)")
@@ -210,7 +208,18 @@ class MissavProvider : MainAPI() {
             return false
         }
 
-        val videoProxy = proxyList.first()
+        // The media CDN is cross-origin. Send browser-like request headers on
+        // the master playlist and every child playlist/segment request.
+        val playHeaders = mapOf(
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl,
+            "User-Agent" to getBrowserHeaders()["User-Agent"].orEmpty(),
+            "Accept" to "*/*",
+            "Sec-Fetch-Site" to "cross-site",
+            "Sec-Fetch-Mode" to "cors",
+            "Sec-Fetch-Dest" to "empty"
+        )
+
         var sent = 0
         for ((index, link) in fallbackLinks.withIndex()) {
             val normalized = link.trim().trimEnd(';', ',', ')', ']', '}')
@@ -221,17 +230,22 @@ class MissavProvider : MainAPI() {
                 isHls -> "Auto"
                 else -> "Direct"
             }
+            val qualityVal = when (qualityLabel) {
+                "1080p" -> Qualities.P1080.value
+                "720p" -> Qualities.P720.value
+                else -> Qualities.Unknown.value
+            }
 
             MissavLogger.logAndCopy("LoadLinks", "Source ${index + 1}: $qualityLabel | $normalized")
             callback(newExtractorLink(
-                source = "MissAV",
-                name = "MissAV $qualityLabel ${if (isHls) "(HLS)" else "(Direct)"}",
-                url = proxify(normalized, videoProxy),
+                source = name,
+                name = "$name $qualityLabel ${if (isHls) "(HLS)" else "(Direct)"}",
+                url = normalized,
                 type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             ) {
-                this.referer = mainUrl
-                this.quality = Qualities.Unknown.value
-                this.headers = mapOf("Referer" to mainUrl)
+                this.referer = "$mainUrl/"
+                this.quality = qualityVal
+                this.headers = playHeaders
             })
             sent++
         }
