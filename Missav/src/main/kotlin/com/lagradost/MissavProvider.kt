@@ -196,24 +196,48 @@ class MissavProvider : MainAPI() {
     }
 
     override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
-        MissavLogger.logAndCopy("LoadLinks", "Processing data")
-        val videoProxy = proxyList.first() 
-        
-        val fallbackLinks = extractAllVideoUrls(data)
+        MissavLogger.logAndCopy("LoadLinks", "Processing data: \${data.length} characters")
+
+        // MissAV stores the actual HLS URLs inside a packed JavaScript eval block.
+        // Decode the player assignments before scanning generic URLs so we do not
+        // accidentally return preview.mp4 clips from recommendation cards.
+        val playerLinks = extractPlayerSourceUrls(data)
+        val fallbackLinks = if (playerLinks.isNotEmpty()) playerLinks else extractAllVideoUrls(data)
+        MissavLogger.logAndCopy("LoadLinks", "Found \${fallbackLinks.size} playable candidate(s)")
+
+        if (fallbackLinks.isEmpty()) {
+            MissavLogger.logAndCopy("LoadLinks", "No player source URL found in page data")
+            return false
+        }
+
+        val videoProxy = proxyList.first()
+        var sent = 0
         for ((index, link) in fallbackLinks.withIndex()) {
-            val isM3u8 = link.contains(".m3u8")
+            val normalized = link.trim().trimEnd(';', ',', ')', ']', '}')
+            val isHls = normalized.contains(".m3u8", ignoreCase = true)
+            val qualityLabel = when {
+                normalized.contains("/1080p/", ignoreCase = true) -> "1080p"
+                normalized.contains("/720p/", ignoreCase = true) -> "720p"
+                isHls -> "Auto"
+                else -> "Direct"
+            }
+
+            MissavLogger.logAndCopy("LoadLinks", "Source \${index + 1}: $qualityLabel | $normalized")
             callback(newExtractorLink(
-                source = "Missav Server ${index + 1}", 
-                name = "Server ${index + 1} ${if (isM3u8) "(HLS)" else "(MP4)"}", 
-                url = proxify(link, videoProxy), 
-                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                source = "MissAV",
+                name = "MissAV $qualityLabel \${if (isHls) "(HLS)" else "(Direct)"}",
+                url = proxify(normalized, videoProxy),
+                type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             ) {
                 this.referer = mainUrl
                 this.quality = Qualities.Unknown.value
                 this.headers = mapOf("Referer" to mainUrl)
             })
+            sent++
         }
-        return true
+
+        MissavLogger.logAndCopy("LoadLinks", "Sent $sent extractor link(s)")
+        return sent > 0
     }
 
     private fun decodeHashIfNeeded(html: String): String {
@@ -224,10 +248,62 @@ class MissavProvider : MainAPI() {
         return html
     }
 
+    /**
+     * Decode the P.A.C.K.E.R block used by the current MissAV player.
+     * The packed script assigns source, source842 and source1280: adaptive,
+     * 720p and 1080p HLS playlists respectively.
+     */
+    private fun unpackMissavPlayerScripts(html: String): String {
+        val packerRegex = Regex(
+            """eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)\s*\{[\s\S]*?\}\s*\(\s*'((?:\\.|[^'])*)'\s*,\s*\d+\s*,\s*(\d+)\s*,\s*'([^']*)'\s*\.split\('\|'\)\s*,\s*0\s*,\s*\{\s*\}\s*\)\s*\)""",
+            RegexOption.DOT_MATCHES_ALL
+        )
+
+        return packerRegex.findAll(html).joinToString("\n") { match ->
+            var packed = match.groupValues[1]
+                .replace("\\'", "'")
+                .replace("\\/", "/")
+                .replace("\\\\", "\\")
+            val wordCount = match.groupValues[2].toIntOrNull() ?: 0
+            val dictionary = match.groupValues[3].split("|")
+
+            // P.A.C.K.E.R replaces token names in descending base-36 order.
+            for (index in wordCount - 1 downTo 0) {
+                val token = index.toString(36)
+                val replacement = dictionary.getOrNull(index).orEmpty()
+                if (replacement.isNotEmpty()) {
+                    packed = packed.replace(Regex("""\b\${Regex.escape(token)}\b"""), replacement)
+                }
+            }
+            packed
+        }
+    }
+
+    private fun extractPlayerSourceUrls(html: String): List<String> {
+        val decodedScripts = unpackMissavPlayerScripts(html)
+        val sourceText = "$html\n$decodedScripts".replace("\\/", "/")
+        val sourceAssignment = Regex(
+            """(?i)\bsource(?:\d+)?\s*=\s*['"]((?:https?:)?//[^'"]+?\.m3u8(?:\?[^'"]*)?)['"]"""
+        )
+        return sourceAssignment.findAll(sourceText)
+            .map { match -> match.groupValues[1].replace("\\/", "/") }
+            .distinct()
+            .toList()
+    }
+
     private fun extractAllVideoUrls(html: String): List<String> {
-        return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
-            .findAll(html)
-            .map { match: MatchResult -> match.groupValues[1] }
+        // Fallback for older or non-packed pages. Recommendation previews and
+        // cover art are not full-length playable sources.
+        val mediaRegex = Regex(
+            """(?i)https?://[^"'<>\\s]+?\.(?:m3u8|mp4|mpd|ts|jpg|jpeg|png)(?:\?[^"'<>\\s]*)?"""
+        )
+        return mediaRegex.findAll(html)
+            .map { it.value.trimEnd(';', ',', ')', ']', '}') }
+            .filterNot { url ->
+                url.contains("/preview.", ignoreCase = true) ||
+                    url.contains("/cover-", ignoreCase = true) ||
+                    url.contains("/seek/", ignoreCase = true)
+            }
             .distinct()
             .toList()
     }
