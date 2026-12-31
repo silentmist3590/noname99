@@ -196,14 +196,14 @@ class MissavProvider : MainAPI() {
     }
 
     override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
-        MissavLogger.logAndCopy("LoadLinks", "Processing data: \${data.length} characters")
+        MissavLogger.logAndCopy("LoadLinks", "Processing data: ${data.length} characters")
 
         // MissAV stores the actual HLS URLs inside a packed JavaScript eval block.
         // Decode the player assignments before scanning generic URLs so we do not
         // accidentally return preview.mp4 clips from recommendation cards.
         val playerLinks = extractPlayerSourceUrls(data)
         val fallbackLinks = if (playerLinks.isNotEmpty()) playerLinks else extractAllVideoUrls(data)
-        MissavLogger.logAndCopy("LoadLinks", "Found \${fallbackLinks.size} playable candidate(s)")
+        MissavLogger.logAndCopy("LoadLinks", "Found ${fallbackLinks.size} playable candidate(s)")
 
         if (fallbackLinks.isEmpty()) {
             MissavLogger.logAndCopy("LoadLinks", "No player source URL found in page data")
@@ -222,10 +222,10 @@ class MissavProvider : MainAPI() {
                 else -> "Direct"
             }
 
-            MissavLogger.logAndCopy("LoadLinks", "Source \${index + 1}: $qualityLabel | $normalized")
+            MissavLogger.logAndCopy("LoadLinks", "Source ${index + 1}: $qualityLabel | $normalized")
             callback(newExtractorLink(
                 source = "MissAV",
-                name = "MissAV $qualityLabel \${if (isHls) "(HLS)" else "(Direct)"}",
+                name = "MissAV $qualityLabel ${if (isHls) "(HLS)" else "(Direct)"}",
                 url = proxify(normalized, videoProxy),
                 type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             ) {
@@ -272,7 +272,7 @@ class MissavProvider : MainAPI() {
                 val token = index.toString(36)
                 val replacement = dictionary.getOrNull(index).orEmpty()
                 if (replacement.isNotEmpty()) {
-                    packed = packed.replace(Regex("""\b\${Regex.escape(token)}\b"""), replacement)
+                    packed = packed.replace(Regex("""\b${Regex.escape(token)}\b"""), replacement)
                 }
             }
             packed
@@ -295,7 +295,7 @@ class MissavProvider : MainAPI() {
         // Fallback for older or non-packed pages. Recommendation previews and
         // cover art are not full-length playable sources.
         val mediaRegex = Regex(
-            """(?i)https?://[^"'<>\\s]+?\.(?:m3u8|mp4|mpd|ts|jpg|jpeg|png)(?:\?[^"'<>\\s]*)?"""
+            """(?i)https?://[^"'<>\s]+?\.(?:m3u8|mp4|mpd|ts|jpg|jpeg|png)(?:\?[^"'<>\s]*)?"""
         )
         return mediaRegex.findAll(html)
             .map { it.value.trimEnd(';', ',', ')', ']', '}') }
