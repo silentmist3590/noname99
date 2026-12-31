@@ -3,6 +3,7 @@ package com.lagradost
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.lagradost.nicehttp.NiceResponse // ✅ ĐÃ THÊM IMPORT
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -39,8 +40,8 @@ class MissavProvider : MainAPI() {
         }
     }
 
-    // --- FIX 1: TĂNG TIMEOUT VÀ BẮT LỖI CHI TIẾT ---
-    private suspend fun fetchSmart(path: String): Response? {
+    // ✅ FIX 1: Đổi kiểu trả về thành NiceResponse?
+    private suspend fun fetchSmart(path: String): NiceResponse? {
         val urlsToTry = mutableListOf<String>()
         workingProxy?.let { urlsToTry.add(proxify(path, it)) }
         proxyList.forEach { urlsToTry.add(proxify(path, it)) }
@@ -49,7 +50,6 @@ class MissavProvider : MainAPI() {
         for (url in urlsToTry.distinct()) {
             MissavLogger.logAndCopy("Fetch", "Đang thử URL: $url")
             try {
-                // Tăng timeout lên 30s (NiceHttp mặc định chỉ 10s)
                 val response = app.get(url, headers = getBrowserHeaders(), timeout = 30)
                 
                 if (response.isSuccessful) {
@@ -75,10 +75,8 @@ class MissavProvider : MainAPI() {
         "Sec-Ch-Ua-Platform" to "\"Windows\""
     )
 
-    // --- FIX 2: LỌC POSTER URL NGHIÊM NGẶT (TRÁNH CRASH COIL) ---
     private fun getSafePoster(element: Element): String? {
         val raw = element.select("img").attr("data-src").ifBlank { element.select("img").attr("src") }
-        // Chỉ trả về URL nếu nó bắt đầu bằng http, tránh truyền chuỗi rỗng "" vào Coil
         return raw.takeIf { it.startsWith("http", ignoreCase = true) }
     }
 
@@ -86,6 +84,7 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("MainPage", "Loading page $page")
         val response = fetchSmart("/new/page/$page") ?: return newHomePageResponse(emptyList())
         
+        // Giờ đây response.document đã được trình biên dịch hiểu rõ
         val document = response.document
         val items = document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
@@ -94,7 +93,6 @@ class MissavProvider : MainAPI() {
             
             if (title.isNotBlank() && href.isNotBlank()) {
                 newMovieSearchResponse(name = title, url = href, type = TvType.Movie) {
-                    // Gán posterUrl an toàn: Nếu safePoster là null, Coil sẽ dùng ảnh mặc định của App thay vì crash
                     this.posterUrl = safePoster
                 }
             } else null
@@ -126,16 +124,15 @@ class MissavProvider : MainAPI() {
         val document = response.document
         
         val title = document.select("h1, div.video-title").text().trim()
-        // Lọc poster trang chi tiết
         val rawPoster = document.select("meta[property='og:image']").attr("content")
         val safePoster = rawPoster.takeIf { it.startsWith("http", ignoreCase = true) }
-        
         val description = document.select("div.video-description, div.text-secondary").text().trim()
         
         return newMovieLoadResponse(name = title, url = url, type = TvType.Movie, dataUrl = decodeHashIfNeeded(document.html())) {
             this.posterUrl = safePoster
             this.plot = description
-            this.tags = document.select("div.tags > a, span.badge").map { el -> el.text() }
+            // ✅ FIX 2: Ép kiểu tường minh cho 'el' để tránh lỗi "Cannot infer type"
+            this.tags = document.select("div.tags > a, span.badge").map { el: Element -> el.text() }
         }
     }
 
@@ -143,7 +140,8 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("LoadLinks", "Processing data")
         val videoProxy = proxyList.first() 
         
-        extractAllVideoUrls(data).forEachIndexed { index, link ->
+        val fallbackLinks = extractAllVideoUrls(data)
+        for ((index, link) in fallbackLinks.withIndex()) {
             val isM3u8 = link.contains(".m3u8")
             callback(newExtractorLink(
                 source = "Missav Server ${index + 1}", 
@@ -168,7 +166,11 @@ class MissavProvider : MainAPI() {
     }
 
     private fun extractAllVideoUrls(html: String): List<String> {
+        // ✅ FIX 3: Ép kiểu tường minh cho 'match' (MatchResult)
         return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
-            .findAll(html).map { it.groupValues[1] }.distinct().toList()
+            .findAll(html)
+            .map { match: MatchResult -> match.groupValues[1] }
+            .distinct()
+            .toList()
     }
 }
