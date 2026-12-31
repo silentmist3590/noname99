@@ -11,7 +11,7 @@ import com.lagradost.cloudstream3.CommonActivity
 
 object MissavLogger {
     private const val TAG = "MissavLogger"
-    private const val MAX_CHARS = 48_000 // Giới hạn bộ nhớ đệm, an toàn cho RAM 1GB
+    private const val MAX_CHARS = 48_000
     private val lock = Any()
     private val buffer = StringBuilder()
     @Volatile private var appContext: Context? = null
@@ -25,7 +25,7 @@ object MissavLogger {
     }
 
     fun logAndCopy(stage: String, message: String) {
-        val entry = "=== [$stage] ===\n${message.take(3500)}\n" // Cắt ngắn message nếu quá dài
+        val entry = "=== [$stage] ===\n${message.take(3500)}\n"
         Log.d(TAG, entry)
         
         val snapshot = synchronized(lock) {
@@ -36,7 +36,6 @@ object MissavLogger {
             buffer.toString()
         }
         
-        // Lấy context an toàn, ưu tiên Activity đang chạy, fallback về App Context
         val ctx = CommonActivity.activity ?: appContext ?: CloudStreamApp.context ?: return
         
         runCatching {
