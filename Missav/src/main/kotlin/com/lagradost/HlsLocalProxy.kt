@@ -343,7 +343,7 @@ object HlsLocalProxy {
             var responseHeadersWritten = false
 
             try {
-                app.baseClient.newCall(requestBuilder.build()).execute().use { response ->
+                app.baseClient.newCall(requestBuilder.build()).execute().use responseUse@ { response ->
                     if (isPlaylistRequest && response.isSuccessful && method == "GET") {
                         val finalUrl = response.request.url.toString()
                         val rawPlaylist = response.body?.string().orEmpty()
@@ -360,7 +360,7 @@ object HlsLocalProxy {
                         responseHeadersWritten = true
                         output.write(bytes)
                         output.flush()
-                        return@use
+                        return@responseUse
                     }
 
                     val contentType = response.header("Content-Type")
