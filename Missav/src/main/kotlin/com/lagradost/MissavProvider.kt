@@ -15,6 +15,29 @@ class MissavProvider : MainAPI() {
     override val hasQuickSearch = false
     override val supportedTypes = setOf(TvType.Movie)
 
+    // Proxy phát video hiện có được giữ nguyên; chỉ bỏ chúng khỏi luồng tải danh sách.
+    private val proxyList = listOf(
+        ProxyConfig("CF-Worker", "https://damp-bonus-0ce1.nhinhthao6.workers.dev", ProxyType.REWRITE),
+        ProxyConfig("CorsProxy", "https://corsproxy.io/?", ProxyType.PREFIX),
+        ProxyConfig("AllOrigins", "https://api.allorigins.win/raw?url=", ProxyType.PREFIX)
+    )
+
+    data class ProxyConfig(val name: String, val baseUrl: String, val type: ProxyType)
+    enum class ProxyType { REWRITE, PREFIX }
+
+    private fun proxify(url: String, proxy: ProxyConfig): String {
+        val absolute = when {
+            url.startsWith("http", ignoreCase = true) -> url
+            url.startsWith("//") -> "https:$url"
+            url.startsWith("/") -> "$mainUrl$url"
+            else -> "$mainUrl/$url"
+        }
+        return when (proxy.type) {
+            ProxyType.REWRITE -> absolute.replace(mainUrl, proxy.baseUrl)
+            ProxyType.PREFIX -> "${proxy.baseUrl}${URLEncoder.encode(absolute, "UTF-8")}"
+        }
+    }
+
     // Các host thay thế cùng hệ thống MissAV. Không dùng proxy công cộng:
     // chúng thường bị Cloudflare chặn và làm sai Host/Referer của yêu cầu.
     private val siteHosts = listOf(
