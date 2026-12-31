@@ -1,8 +1,10 @@
-package com.lagradost.missav
+package com.lagradost
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.lagradost.nicehttp.Response
+import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class MissavProvider : MainAPI() {
@@ -70,7 +72,8 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("MainPage", "Loading page $page")
         val document = fetchSmart("/new/page/$page").document
         
-        val items = document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element ->
+        // Ép kiểu Element rõ ràng để tránh lỗi "Cannot infer type"
+        val items = document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
             val href = element.select("a").attr("href")
             val poster = element.select("img").attr("data-src").ifBlank { element.select("img").attr("src") }
@@ -80,8 +83,9 @@ class MissavProvider : MainAPI() {
             } else null
         }
         
+        // Sửa lỗi "No parameter with name 'isPaginated' found" bằng cách dùng positional argument và bọc trong listOf
         return newHomePageResponse(
-            list = HomePageList("Mới cập nhật", items, isPaginated = true),
+            list = listOf(HomePageList("Mới cập nhật", items, true)),
             hasNext = items.isNotEmpty()
         )
     }
@@ -90,10 +94,12 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("Search", "Searching: $query")
         val document = fetchSmart("/search/${URLEncoder.encode(query, "UTF-8")}").document
         
-        return document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element ->
+        return document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
             val href = element.select("a").attr("href")
-            if (title.isNotBlank() && href.isNotBlank()) newSearchResponse(name = title, url = href, type = TvType.Movie) else null
+            if (title.isNotBlank() && href.isNotBlank()) {
+                newSearchResponse(name = title, url = href, type = TvType.Movie)
+            } else null
         }
     }
 
@@ -118,16 +124,41 @@ class MissavProvider : MainAPI() {
         
         val url1 = extractVideoUrl(data, "server1")
         if (url1 != null) {
-            callback(ExtractorLink("Missav Server 1", "Server 1 - 1080p (HLS)", proxify(url1, videoProxy), mainUrl, Qualities.P1080.value, VideoType.M3U8, headers = getBrowserHeaders() + mapOf("Referer" to mainUrl, "Origin" to mainUrl)))
+            callback(ExtractorLink(
+                source = "Missav Server 1", 
+                name = "Server 1 - 1080p (HLS)", 
+                url = proxify(url1, videoProxy), 
+                referer = mainUrl, 
+                quality = Qualities.P1080.value, 
+                type = com.lagradost.cloudstream3.utils.VideoType.M3U8, // Ép kiểu rõ ràng
+                headers = getBrowserHeaders() + mapOf("Referer" to mainUrl, "Origin" to mainUrl)
+            ))
         }
 
         val url2 = extractVideoUrl(data, "server2")
         if (url2 != null) {
-            callback(ExtractorLink("Missav Server 2", "Server 2 - 720p (MP4)", proxify(url2, videoProxy), mainUrl, Qualities.P720.value, VideoType.INFER, headers = mapOf("Referer" to mainUrl)))
+            callback(ExtractorLink(
+                source = "Missav Server 2", 
+                name = "Server 2 - 720p (MP4)", 
+                url = proxify(url2, videoProxy), 
+                referer = mainUrl, 
+                quality = Qualities.P720.value, 
+                type = com.lagradost.cloudstream3.utils.VideoType.INFER, 
+                headers = mapOf("Referer" to mainUrl)
+            ))
         }
 
+        // Quét fallback có phạm vi, khử trùng bằng distinct()
         extractAllVideoUrls(data).forEachIndexed { index, link ->
-            callback(ExtractorLink("Missav Fallback ${index + 1}", "Fallback ${index + 1}", proxify(link, videoProxy), mainUrl, Qualities.Unknown.value, VideoType.INFER, headers = mapOf("Referer" to mainUrl)))
+            callback(ExtractorLink(
+                source = "Missav Fallback ${index + 1}", 
+                name = "Fallback ${index + 1}", 
+                url = proxify(link, videoProxy), 
+                referer = mainUrl, 
+                quality = Qualities.Unknown.value, 
+                type = com.lagradost.cloudstream3.utils.VideoType.INFER, 
+                headers = mapOf("Referer" to mainUrl)
+            ))
         }
         return true
     }
@@ -139,7 +170,9 @@ class MissavProvider : MainAPI() {
             if (match != null) {
                 return String(android.util.Base64.decode(match.groupValues[1], android.util.Base64.DEFAULT))
             }
-        } catch (e: Exception) { MissavLogger.logAndCopy("Decode", "Error: ${e.message}") }
+        } catch (e: Exception) { 
+            MissavLogger.logAndCopy("Decode", "Error: ${e.message}") 
+        }
         return html
     }
 
@@ -148,6 +181,11 @@ class MissavProvider : MainAPI() {
     }
 
     private fun extractAllVideoUrls(html: String): List<String> {
-        return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""").findAll(html).map { it.groupValues[1] }.distinct().toList()
+        // Khử trùng URL bằng distinct() để tránh duplicate link
+        return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
+            .findAll(html)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
     }
 }
