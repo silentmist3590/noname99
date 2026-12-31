@@ -38,7 +38,6 @@ class MissavProvider : MainAPI() {
         }
     }
 
-    // BỎ kiểu trả về `: Response` để Kotlin tự suy luận kiểu từ `app.get()`
     private suspend fun fetchSmart(path: String) = runCatching {
         workingProxy?.let { proxy ->
             val url = proxify(path, proxy)
@@ -74,11 +73,14 @@ class MissavProvider : MainAPI() {
             val poster = element.select("img").attr("data-src").ifBlank { element.select("img").attr("src") }
             
             if (title.isNotBlank() && href.isNotBlank()) {
-                // Ép buộc gọi hàm từ MainAPI bằng this@MissavProvider
-                this@MissavProvider.newSearchResponse(title, href) {
-                    this.type = TvType.Movie
-                    this.posterUrl = poster
-                }
+                // SỬ DỤNG TRỰC TIẾP DATA CLASS MovieSearchResponse (Chuẩn API 4.5.2)
+                MovieSearchResponse(
+                    name = title,
+                    url = href,
+                    apiName = this.name,
+                    type = TvType.Movie,
+                    posterUrl = poster
+                )
             } else null
         }
         
@@ -96,9 +98,12 @@ class MissavProvider : MainAPI() {
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
             val href = element.select("a").attr("href")
             if (title.isNotBlank() && href.isNotBlank()) {
-                this@MissavProvider.newSearchResponse(title, href) {
-                    this.type = TvType.Movie
-                }
+                MovieSearchResponse(
+                    name = title,
+                    url = href,
+                    apiName = this.name,
+                    type = TvType.Movie
+                )
             } else null
         }
     }
@@ -114,7 +119,6 @@ class MissavProvider : MainAPI() {
         return newMovieLoadResponse(name = title, url = url, type = TvType.Movie, dataUrl = decodeHashIfNeeded(document.html())) {
             this.posterUrl = poster
             this.plot = description
-            // Thay `it` bằng `el` để tránh lỗi suy luận kiểu của Kotlin với Jsoup
             this.tags = document.select("div.tags > a, span.badge").map { el -> el.text() }
         }
     }
@@ -125,38 +129,41 @@ class MissavProvider : MainAPI() {
         
         val url1 = extractVideoUrl(data, "server1")
         if (url1 != null) {
-            callback(ExtractorLink(
+            // SỬ DỤNG newExtractorLink VÀ ExtractorLinkType (Chuẩn API 4.5.2)
+            callback(newExtractorLink(
                 source = "Missav Server 1", 
                 name = "Server 1 - 1080p (HLS)", 
                 url = proxify(url1, videoProxy), 
+                type = ExtractorLinkType.M3U8, // Thay thế cho isM3u8 = true
                 referer = mainUrl, 
                 quality = Qualities.P1080.value, 
-                isM3u8 = true, // Chuẩn xác cho M3U8
                 headers = getBrowserHeaders() + mapOf("Referer" to mainUrl, "Origin" to mainUrl)
             ))
         }
 
         val url2 = extractVideoUrl(data, "server2")
         if (url2 != null) {
-            callback(ExtractorLink(
+            callback(newExtractorLink(
                 source = "Missav Server 2", 
                 name = "Server 2 - 720p (MP4)", 
                 url = proxify(url2, videoProxy), 
+                type = ExtractorLinkType.VIDEO, // Thay thế cho isM3u8 = false
                 referer = mainUrl, 
                 quality = Qualities.P720.value, 
-                isM3u8 = false, // MP4
                 headers = mapOf("Referer" to mainUrl)
             ))
         }
 
+        // Fallback quét link an toàn
         extractAllVideoUrls(data).forEachIndexed { index, link ->
-            callback(ExtractorLink(
+            val isM3u8 = link.contains(".m3u8")
+            callback(newExtractorLink(
                 source = "Missav Fallback ${index + 1}", 
                 name = "Fallback ${index + 1}", 
                 url = proxify(link, videoProxy), 
+                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
                 referer = mainUrl, 
                 quality = Qualities.Unknown.value, 
-                isM3u8 = link.contains(".m3u8"), // Tự động nhận diện M3U8/MP4
                 headers = mapOf("Referer" to mainUrl)
             ))
         }
@@ -181,7 +188,7 @@ class MissavProvider : MainAPI() {
     }
 
     private fun extractAllVideoUrls(html: String): List<String> {
-        // Thay `it` bằng `match`
+        // Quét có phạm vi, khử trùng URL bằng distinct() theo chuẩn Knowledge Base
         return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
             .findAll(html)
             .map { match -> match.groupValues[1] }
