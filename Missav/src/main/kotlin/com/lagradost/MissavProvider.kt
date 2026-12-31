@@ -73,14 +73,14 @@ class MissavProvider : MainAPI() {
             val poster = element.select("img").attr("data-src").ifBlank { element.select("img").attr("src") }
             
             if (title.isNotBlank() && href.isNotBlank()) {
-                // SỬ DỤNG TRỰC TIẾP DATA CLASS MovieSearchResponse (Chuẩn API 4.5.2)
-                MovieSearchResponse(
+                // SỬ DỤNG newMovieSearchResponse THEO CHUẨN SDK MỚI
+                newMovieSearchResponse(
                     name = title,
                     url = href,
-                    apiName = this.name,
-                    type = TvType.Movie,
-                    posterUrl = poster
-                )
+                    type = TvType.Movie
+                ) {
+                    this.posterUrl = poster
+                }
             } else null
         }
         
@@ -98,10 +98,9 @@ class MissavProvider : MainAPI() {
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
             val href = element.select("a").attr("href")
             if (title.isNotBlank() && href.isNotBlank()) {
-                MovieSearchResponse(
+                newMovieSearchResponse(
                     name = title,
                     url = href,
-                    apiName = this.name,
                     type = TvType.Movie
                 )
             } else null
@@ -129,16 +128,17 @@ class MissavProvider : MainAPI() {
         
         val url1 = extractVideoUrl(data, "server1")
         if (url1 != null) {
-            // SỬ DỤNG newExtractorLink VÀ ExtractorLinkType (Chuẩn API 4.5.2)
+            // SỬ DỤNG newExtractorLink VỚI LAMBDA CHO REFERER, QUALITY, HEADERS
             callback(newExtractorLink(
                 source = "Missav Server 1", 
                 name = "Server 1 - 1080p (HLS)", 
                 url = proxify(url1, videoProxy), 
-                type = ExtractorLinkType.M3U8, // Thay thế cho isM3u8 = true
-                referer = mainUrl, 
-                quality = Qualities.P1080.value, 
-                headers = getBrowserHeaders() + mapOf("Referer" to mainUrl, "Origin" to mainUrl)
-            ))
+                type = ExtractorLinkType.M3U8
+            ) {
+                this.referer = mainUrl
+                this.quality = Qualities.P1080.value
+                this.headers = getBrowserHeaders() + mapOf("Referer" to mainUrl, "Origin" to mainUrl)
+            })
         }
 
         val url2 = extractVideoUrl(data, "server2")
@@ -147,26 +147,30 @@ class MissavProvider : MainAPI() {
                 source = "Missav Server 2", 
                 name = "Server 2 - 720p (MP4)", 
                 url = proxify(url2, videoProxy), 
-                type = ExtractorLinkType.VIDEO, // Thay thế cho isM3u8 = false
-                referer = mainUrl, 
-                quality = Qualities.P720.value, 
-                headers = mapOf("Referer" to mainUrl)
-            ))
+                type = ExtractorLinkType.VIDEO
+            ) {
+                this.referer = mainUrl
+                this.quality = Qualities.P720.value
+                this.headers = mapOf("Referer" to mainUrl)
+            })
         }
 
-        // Fallback quét link an toàn
-        extractAllVideoUrls(data).forEachIndexed { index, link ->
+        // DÙNG VÒNG LẶP for THAY CHO forEachIndexed ĐỂ HỖ TRỢ SUSPEND CONTEXT
+        val fallbackLinks = extractAllVideoUrls(data)
+        for ((index, link) in fallbackLinks.withIndex()) {
             val isM3u8 = link.contains(".m3u8")
             callback(newExtractorLink(
                 source = "Missav Fallback ${index + 1}", 
                 name = "Fallback ${index + 1}", 
                 url = proxify(link, videoProxy), 
-                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
-                referer = mainUrl, 
-                quality = Qualities.Unknown.value, 
-                headers = mapOf("Referer" to mainUrl)
-            ))
+                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            ) {
+                this.referer = mainUrl
+                this.quality = Qualities.Unknown.value
+                this.headers = mapOf("Referer" to mainUrl)
+            })
         }
+        
         return true
     }
 
@@ -188,7 +192,6 @@ class MissavProvider : MainAPI() {
     }
 
     private fun extractAllVideoUrls(html: String): List<String> {
-        // Quét có phạm vi, khử trùng URL bằng distinct() theo chuẩn Knowledge Base
         return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
             .findAll(html)
             .map { match -> match.groupValues[1] }
