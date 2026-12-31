@@ -2,7 +2,6 @@ package com.lagradost
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.nicehttp.NiceResponse
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -15,38 +14,21 @@ class MissavProvider : MainAPI() {
     override val hasQuickSearch = false
     override val supportedTypes = setOf(TvType.Movie)
 
-    // Proxy phát video hiện có được giữ nguyên; chỉ bỏ chúng khỏi luồng tải danh sách.
-    private val proxyList = listOf(
-        ProxyConfig("CF-Worker", "https://damp-bonus-0ce1.nhinhthao6.workers.dev", ProxyType.REWRITE),
-        ProxyConfig("CorsProxy", "https://corsproxy.io/?", ProxyType.PREFIX),
-        ProxyConfig("AllOrigins", "https://api.allorigins.win/raw?url=", ProxyType.PREFIX)
+    // Các hàng danh mục được tải tuần tự để giảm tải trên Android TV cấu hình thấp.
+    // Dùng route không có dm-prefix; MissAV tự chuyển đến route hiện hành.
+    override val mainPage = mainPageOf(
+        mainPage("/en/new", "Mới cập nhật"),
+        mainPage("/en/release", "Phim phát hành mới"),
+        mainPage("/en/today-hot", "Xem nhiều hôm nay"),
+        mainPage("/en/weekly-hot", "Xem nhiều tuần"),
+        mainPage("/en/monthly-hot", "Xem nhiều tháng"),
+        mainPage("/en/uncensored-leak", "Uncensored Leak"),
+        mainPage("/en/english-subtitle", "Có phụ đề tiếng Anh"),
+        mainPage("/en/fc2", "FC2")
     )
-
-    data class ProxyConfig(val name: String, val baseUrl: String, val type: ProxyType)
-    enum class ProxyType { REWRITE, PREFIX }
-
-    private fun proxify(url: String, proxy: ProxyConfig): String {
-        val absolute = when {
-            url.startsWith("http", ignoreCase = true) -> url
-            url.startsWith("//") -> "https:$url"
-            url.startsWith("/") -> "$mainUrl$url"
-            else -> "$mainUrl/$url"
-        }
-        return when (proxy.type) {
-            ProxyType.REWRITE -> absolute.replace(mainUrl, proxy.baseUrl)
-            ProxyType.PREFIX -> "${proxy.baseUrl}${URLEncoder.encode(absolute, "UTF-8")}"
-        }
-    }
-
-    // Các host thay thế cùng hệ thống MissAV. Không dùng proxy công cộng:
-    // chúng thường bị Cloudflare chặn và làm sai Host/Referer của yêu cầu.
-    private val siteHosts = listOf(
-        "https://missav.live",
-        "https://missav.ai",
-        "https://missav.ws"
-    )
-
-    private val cfBypass = CloudflareKiller()
+    override var sequentialMainPage = true
+    override var sequentialMainPageDelay = 350L
+    override var sequentialMainPageScrollDelay = 250L
 
     private fun absoluteUrl(path: String, host: String = mainUrl): String = when {
         path.startsWith("https://", ignoreCase = true) || path.startsWith("http://", ignoreCase = true) -> path
@@ -55,59 +37,29 @@ class MissavProvider : MainAPI() {
         else -> "$host/$path"
     }
 
-    // Ưu tiên HTTP trực tiếp trên host người dùng đang dùng; sau đó thử CF
-    // interceptor và các mirror cùng hệ thống. Không dùng corsproxy/worker.
-    private suspend fun fetchSmart(path: String): NiceResponse? {
-        val primaryUrl = absoluteUrl(path)
-
-        try {
-            MissavLogger.logAndCopy("Fetch", "Direct request: $primaryUrl")
-            val response = app.get(primaryUrl, headers = getBrowserHeaders(), timeout = 15)
-            if (response.isSuccessful) {
-                MissavLogger.logAndCopy("Fetch", "Direct OK: HTTP ${response.code}")
-                return response
-            }
-            MissavLogger.logAndCopy(
-                "Fetch",
-                "Direct HTTP ${response.code} | server=${response.headers["server"] ?: "unknown"}"
+    // Chỉ truy cập trực tiếp MissAV cho trang chủ, danh mục, tìm kiếm và trang chi tiết.
+    // Không dùng Worker, reverse proxy hay mirror trong luồng tải danh sách.
+    // Người dùng vẫn cần VPN nếu IP/nhà mạng hiện tại bị MissAV/Cloudflare chặn.
+    private suspend fun fetchDirect(path: String, tag: String = "Fetch"): NiceResponse? {
+        val targetUrl = absoluteUrl(path)
+        return try {
+            val response = app.get(
+                targetUrl,
+                headers = getBrowserHeaders(),
+                timeout = 15
             )
-        } catch (e: Exception) {
-            MissavLogger.logAndCopy("Fetch", "Direct exception: ${e.javaClass.simpleName} - ${e.message}")
-        }
-
-        try {
-            MissavLogger.logAndCopy("Fetch", "Thử CloudflareKiller: $primaryUrl")
-            val response = app.get(primaryUrl, interceptor = cfBypass, timeout = 18)
-            if (response.isSuccessful) {
-                MissavLogger.logAndCopy("Fetch", "CloudflareKiller OK: HTTP ${response.code}")
-                return response
-            }
             MissavLogger.logAndCopy(
-                "Fetch",
-                "CloudflareKiller HTTP ${response.code} | server=${response.headers["server"] ?: "unknown"}"
+                tag,
+                "Direct HTTP ${response.code} | $targetUrl"
             )
+            if (response.isSuccessful) response else null
         } catch (e: Exception) {
-            MissavLogger.logAndCopy("Fetch", "CloudflareKiller exception: ${e.javaClass.simpleName} - ${e.message}")
+            MissavLogger.logAndCopy(
+                tag,
+                "Direct exception: ${e.javaClass.simpleName} - ${e.message}"
+            )
+            null
         }
-
-        for (host in siteHosts.filterNot { it == mainUrl }) {
-            val url = absoluteUrl(path, host)
-            try {
-                MissavLogger.logAndCopy("Fetch", "Thử mirror trực tiếp: $url")
-                val response = app.get(url, headers = getBrowserHeaders(), timeout = 12)
-                if (response.isSuccessful) {
-                    MissavLogger.logAndCopy("Fetch", "Mirror OK: $host (HTTP ${response.code})")
-                    return response
-                }
-                MissavLogger.logAndCopy(
-                    "Fetch",
-                    "Mirror HTTP ${response.code} | host=$host | server=${response.headers["server"] ?: "unknown"}"
-                )
-            } catch (e: Exception) {
-                MissavLogger.logAndCopy("Fetch", "Mirror exception $host: ${e.javaClass.simpleName} - ${e.message}")
-            }
-        }
-        return null
     }
 
     private fun getBrowserHeaders(): Map<String, String> = mapOf(
@@ -131,56 +83,131 @@ class MissavProvider : MainAPI() {
     }
 
     private fun parseVideoCards(document: org.jsoup.nodes.Document): List<SearchResponse> {
-        // Current MissAV listing markup uses .thumbnail cards with title links
-        // in .text-secondary and lazy-loaded poster images.
-        return document.select(".thumbnail").mapNotNull { element: Element ->
-            val titleLink = element.selectFirst("a.text-secondary")
-                ?: element.selectFirst("a[href]")
-            val title = titleLink?.text()?.trim().orEmpty()
-            val href = titleLink?.attr("href").orEmpty()
+        // Mỗi video card hiện tại có một liên kết tiêu đề .text-secondary.
+        // Không fallback sang anchor đầu tiên trong card vì anchor đó có thể
+        // chỉ là ảnh hoặc thời lượng, gây lấy nhầm title/link.
+        return document.select(".thumbnail.group").mapNotNull { element: Element ->
+            val titleLink = element.selectFirst("a.text-secondary[href]")
+                ?: return@mapNotNull null
+
+            val title = titleLink.text().trim()
+            val href = titleLink.attr("href").trim()
             val safePoster = getSafePoster(element)
 
             if (title.isNotBlank() && href.isNotBlank()) {
-                val absoluteVideoUrl = when {
-                    href.startsWith("http", ignoreCase = true) -> href
-                    href.startsWith("//") -> "https:$href"
-                    href.startsWith("/") -> "$mainUrl$href"
-                    else -> "$mainUrl/$href"
-                }
-                newMovieSearchResponse(name = title, url = absoluteVideoUrl, type = TvType.Movie) {
+                val absoluteVideoUrl = absoluteUrl(href)
+                newMovieSearchResponse(
+                    name = title,
+                    url = absoluteVideoUrl,
+                    type = TvType.Movie
+                ) {
                     this.posterUrl = safePoster
                 }
-            } else null
+            } else {
+                null
+            }
         }.distinctBy { it.url }
     }
 
+    private fun hasNextPage(
+        document: org.jsoup.nodes.Document,
+        currentPage: Int,
+        itemCount: Int
+    ): Boolean {
+        val pageNumbers = document.select("a[href*='page=']")
+            .mapNotNull { link ->
+                Regex("""[?&]page=(\d+)""")
+                    .find(link.attr("href"))
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toIntOrNull()
+            }
+
+        val lastPage = pageNumbers.maxOrNull()
+        return lastPage?.let { currentPage < it } ?: (itemCount >= 12)
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        // MissAV uses /en/new and query-string pagination; /new/page/{n} is invalid.
-        val pagePath = if (page <= 1) "/en/new" else "/en/new?page=$page"
-        MissavLogger.logAndCopy("MainPage", "Loading page $page | URL: $mainUrl$pagePath")
+        val categoryPath = request.data.ifBlank { "/en/new" }
+        val safePage = page.coerceAtLeast(1)
+        val pagePath = if (safePage == 1) {
+            categoryPath
+        } else {
+            "$categoryPath?page=$safePage"
+        }
 
-        val response = fetchSmart(pagePath) ?: return newHomePageResponse(emptyList())
+        MissavLogger.logAndCopy(
+            "MainPage",
+            "Loading ${request.name} | page=$safePage | URL: ${absoluteUrl(pagePath)}"
+        )
+
+        val response = fetchDirect(pagePath, "MainPage")
+            ?: return newHomePageResponse(
+                listOf(HomePageList(request.name, emptyList())),
+                false
+            )
+
         val items = parseVideoCards(response.document)
+        val hasNext = hasNextPage(response.document, safePage, items.size)
 
-        MissavLogger.logAndCopy("MainPage", "Parsed ${items.size} videos from page $page")
+        MissavLogger.logAndCopy(
+            "MainPage",
+            "${request.name}: parsed ${items.size} videos | hasNext=$hasNext"
+        )
+
         return newHomePageResponse(
-            listOf(HomePageList("Mới cập nhật", items)),
-            items.isNotEmpty()
+            listOf(HomePageList(request.name, items)),
+            hasNext
         )
     }
 
-    override suspend fun search(query: String): List<SearchResponse> {
-        MissavLogger.logAndCopy("Search", "Searching: $query")
-        val encodedQuery = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
-        val response = fetchSmart("/en/search/$encodedQuery") ?: return emptyList()
-        val results = parseVideoCards(response.document)
-        MissavLogger.logAndCopy("Search", "Parsed ${results.size} search results")
-        return results
+    private suspend fun searchResults(query: String): List<SearchResponse> {
+        val normalizedQuery = query.trim().replace(Regex("\\s+"), " ")
+        if (normalizedQuery.isBlank()) return emptyList()
+
+        // MissAV trả 12 video mỗi trang. CloudStream 4.5.2 chưa có API
+        // phân trang tìm kiếm, nên gộp tối đa 5 trang (60 kết quả) trong một lần.
+        val maxPages = 5
+        val encodedQuery = URLEncoder.encode(normalizedQuery, "UTF-8")
+            .replace("+", "%20")
+        val resultsByUrl = LinkedHashMap<String, SearchResponse>()
+
+        for (page in 1..maxPages) {
+            val pageSuffix = if (page > 1) "?page=$page" else ""
+            val searchPath = "/en/search/$encodedQuery$pageSuffix"
+
+            MissavLogger.logAndCopy(
+                "Search",
+                "Query='$normalizedQuery' | page=$page/$maxPages | URL: ${absoluteUrl(searchPath)}"
+            )
+
+            val response = fetchDirect(searchPath, "Search") ?: break
+            val pageResults = parseVideoCards(response.document)
+
+            for (item in pageResults) {
+                if (!resultsByUrl.containsKey(item.url)) {
+                    resultsByUrl[item.url] = item
+                }
+            }
+
+            val hasNext = hasNextPage(response.document, page, pageResults.size)
+            MissavLogger.logAndCopy(
+                "Search",
+                "Page $page parsed ${pageResults.size} video results | total=${resultsByUrl.size} | hasNext=$hasNext"
+            )
+
+            if (!hasNext || pageResults.isEmpty()) break
+        }
+
+        return resultsByUrl.values.toList()
     }
+
+    override suspend fun search(query: String): List<SearchResponse> =
+        searchResults(query)
 
     override suspend fun load(url: String): LoadResponse {
         MissavLogger.logAndCopy("Load", "Loading URL: $url")
-        val response = fetchSmart(url) ?: throw ErrorLoadingException("Không thể tải thông tin phim (Timeout/Block)")
+        val response = fetchDirect(url, "Load") ?: throw ErrorLoadingException("Không thể tải thông tin phim (Timeout/Block)")
         val document = response.document
         
         val title = document.select("h1, div.video-title").text().trim()
