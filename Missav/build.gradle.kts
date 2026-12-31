@@ -8,7 +8,7 @@ cloudstream {
     description = "missav.live; API server trực tiếp, HLS proxy sửa segment BMP/PNG ngụy trang. Không tích hợp AutoSub."
     authors = listOf("silentmist3590")
     status = 1
-    version = 5
+    version = 6
     tvTypes = listOf("Movie", "NSFW")
     requiresResources = false
     language = "vi"
