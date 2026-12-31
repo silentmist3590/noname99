@@ -120,51 +120,62 @@ class MissavProvider : MainAPI() {
     )
 
     private fun getSafePoster(element: Element): String? {
-        val raw = element.select("img").attr("data-src").ifBlank { element.select("img").attr("src") }
-        return raw.takeIf { it.startsWith("http", ignoreCase = true) }
+        val image = element.selectFirst("img")
+        val raw = image?.attr("data-src").orEmpty().ifBlank { image?.attr("src").orEmpty() }
+        return when {
+            raw.startsWith("http", ignoreCase = true) -> raw
+            raw.startsWith("//") -> "https:$raw"
+            raw.startsWith("/") -> "$mainUrl$raw"
+            else -> null
+        }
     }
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        MissavLogger.logAndCopy("MainPage", "Loading page $page")
-
-        // Route thực tế hiện tại: /dm540/en/new?page=N.
-        // /new/page/N không phải route danh sách của MissAV.
-        val response = fetchSmart("/dm540/en/new?page=$page")
-            ?: return newHomePageResponse(emptyList())
-
-        val items = response.document.select(".thumbnail.group").mapNotNull { element: Element ->
+    private fun parseVideoCards(document: org.jsoup.nodes.Document): List<SearchResponse> {
+        // Current MissAV listing markup uses .thumbnail cards with title links
+        // in .text-secondary and lazy-loaded poster images.
+        return document.select(".thumbnail").mapNotNull { element: Element ->
             val titleLink = element.selectFirst("a.text-secondary")
+                ?: element.selectFirst("a[href]")
             val title = titleLink?.text()?.trim().orEmpty()
-            val href = titleLink?.attr("href")?.takeIf { it.isNotBlank() }
-                ?: element.selectFirst("a[href]")?.attr("href").orEmpty()
+            val href = titleLink?.attr("href").orEmpty()
             val safePoster = getSafePoster(element)
 
             if (title.isNotBlank() && href.isNotBlank()) {
-                newMovieSearchResponse(name = title, url = href, type = TvType.Movie) {
+                val absoluteVideoUrl = when {
+                    href.startsWith("http", ignoreCase = true) -> href
+                    href.startsWith("//") -> "https:$href"
+                    href.startsWith("/") -> "$mainUrl$href"
+                    else -> "$mainUrl/$href"
+                }
+                newMovieSearchResponse(name = title, url = absoluteVideoUrl, type = TvType.Movie) {
                     this.posterUrl = safePoster
                 }
             } else null
         }.distinctBy { it.url }
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        // MissAV uses /en/new and query-string pagination; /new/page/{n} is invalid.
+        val pagePath = if (page <= 1) "/en/new" else "/en/new?page=$page"
+        MissavLogger.logAndCopy("MainPage", "Loading page $page | URL: $mainUrl$pagePath")
+
+        val response = fetchSmart(pagePath) ?: return newHomePageResponse(emptyList())
+        val items = parseVideoCards(response.document)
 
         MissavLogger.logAndCopy("MainPage", "Parsed ${items.size} videos from page $page")
-        return newHomePageResponse(listOf(HomePageList("Mới cập nhật", items)), items.isNotEmpty())
+        return newHomePageResponse(
+            listOf(HomePageList("Mới cập nhật", items)),
+            items.isNotEmpty()
+        )
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         MissavLogger.logAndCopy("Search", "Searching: $query")
-        val response = fetchSmart("/search/${URLEncoder.encode(query, "UTF-8")}") ?: return emptyList()
-        
-        return response.document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
-            val title = element.select("a.text-secondary, a.title, h2").text().trim()
-            val href = element.select("a").attr("href")
-            val safePoster = getSafePoster(element)
-            
-            if (title.isNotBlank() && href.isNotBlank()) {
-                newMovieSearchResponse(name = title, url = href, type = TvType.Movie) {
-                    this.posterUrl = safePoster
-                }
-            } else null
-        }
+        val encodedQuery = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        val response = fetchSmart("/en/search/$encodedQuery") ?: return emptyList()
+        val results = parseVideoCards(response.document)
+        MissavLogger.logAndCopy("Search", "Parsed ${results.size} search results")
+        return results
     }
 
     override suspend fun load(url: String): LoadResponse {
