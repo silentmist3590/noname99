@@ -15,77 +15,73 @@ class MissavProvider : MainAPI() {
     override val hasQuickSearch = false
     override val supportedTypes = setOf(TvType.Movie)
 
-    private val proxyList = listOf(
-        ProxyConfig("CF-Worker", "https://damp-bonus-0ce1.nhinhthao6.workers.dev", ProxyType.REWRITE),
-        ProxyConfig("CorsProxy", "https://corsproxy.io/?", ProxyType.PREFIX),
-        ProxyConfig("AllOrigins", "https://api.allorigins.win/raw?url=", ProxyType.PREFIX)
+    // Các host thay thế cùng hệ thống MissAV. Không dùng proxy công cộng:
+    // chúng thường bị Cloudflare chặn và làm sai Host/Referer của yêu cầu.
+    private val siteHosts = listOf(
+        "https://missav.live",
+        "https://missav.ai",
+        "https://missav.ws"
     )
-    
-    // Khởi tạo CloudflareKiller để vượt challenge
+
     private val cfBypass = CloudflareKiller()
-    private var workingProxy: ProxyConfig? = null
 
-    data class ProxyConfig(val name: String, val baseUrl: String, val type: ProxyType)
-    enum class ProxyType { REWRITE, PREFIX }
-
-    private fun proxify(url: String, proxy: ProxyConfig): String {
-        val absoluteUrl = when {
-            url.startsWith("http") -> url
-            url.startsWith("//") -> "https:$url"
-            url.startsWith("/") -> "$mainUrl$url"
-            else -> "$mainUrl/$url"
-        }
-        return when (proxy.type) {
-            ProxyType.REWRITE -> absoluteUrl.replace(mainUrl, proxy.baseUrl)
-            ProxyType.PREFIX -> "${proxy.baseUrl}${URLEncoder.encode(absoluteUrl, "UTF-8")}"
-        }
+    private fun absoluteUrl(path: String, host: String = mainUrl): String = when {
+        path.startsWith("https://", ignoreCase = true) || path.startsWith("http://", ignoreCase = true) -> path
+        path.startsWith("//") -> "https:$path"
+        path.startsWith("/") -> host + path
+        else -> "$host/$path"
     }
 
-    // --- CƠ CHẾ FETCH MỚI: ƯU TIÊN CF BYPASS ---
+    // Ưu tiên HTTP trực tiếp trên host người dùng đang dùng; sau đó thử CF
+    // interceptor và các mirror cùng hệ thống. Không dùng corsproxy/worker.
     private suspend fun fetchSmart(path: String): NiceResponse? {
-        val directUrl = if (path.startsWith("http")) path else "$mainUrl$path"
+        val primaryUrl = absoluteUrl(path)
 
-        // 1. Thử trực tiếp kèm CloudflareKiller (Ưu tiên số 1)
         try {
-            MissavLogger.logAndCopy("Fetch", "Đang thử Direct + CF Bypass: $directUrl")
-            // Không override User-Agent khi dùng cfBypass để tránh lệch cookie cf_clearance
-            val directRes = app.get(directUrl, interceptor = cfBypass, timeout = 30)
-            
-            if (directRes.isSuccessful) {
-                MissavLogger.logAndCopy("Fetch", "✅ Direct CF Bypass Thành công (200 OK)")
-                return directRes
+            MissavLogger.logAndCopy("Fetch", "Direct request: $primaryUrl")
+            val response = app.get(primaryUrl, headers = getBrowserHeaders(), timeout = 15)
+            if (response.isSuccessful) {
+                MissavLogger.logAndCopy("Fetch", "Direct OK: HTTP ${response.code}")
+                return response
             }
-            
-            // Log chi tiết server và 150 ký tự đầu của body để debug
-            val serverHeader = directRes.headers["server"] ?: "unknown"
-            val bodySnippet = directRes.text.take(150).replace("\n", " ")
             MissavLogger.logAndCopy(
                 "Fetch",
-                "❌ Direct CF Lỗi HTTP ${directRes.code} | server=$serverHeader | body=$bodySnippet"
+                "Direct HTTP ${response.code} | server=${response.headers["server"] ?: "unknown"}"
             )
         } catch (e: Exception) {
-            MissavLogger.logAndCopy("Fetch", "⚠️ Direct CF Exception: ${e.javaClass.simpleName} - ${e.message}")
+            MissavLogger.logAndCopy("Fetch", "Direct exception: ${e.javaClass.simpleName} - ${e.message}")
         }
 
-        // 2. Fallback sang Worker / Proxy công cộng
-        val urlsToTry = mutableListOf<String>()
-        workingProxy?.let { urlsToTry.add(proxify(path, it)) }
-        proxyList.forEach { urlsToTry.add(proxify(path, it)) }
+        try {
+            MissavLogger.logAndCopy("Fetch", "Thử CloudflareKiller: $primaryUrl")
+            val response = app.get(primaryUrl, interceptor = cfBypass, timeout = 18)
+            if (response.isSuccessful) {
+                MissavLogger.logAndCopy("Fetch", "CloudflareKiller OK: HTTP ${response.code}")
+                return response
+            }
+            MissavLogger.logAndCopy(
+                "Fetch",
+                "CloudflareKiller HTTP ${response.code} | server=${response.headers["server"] ?: "unknown"}"
+            )
+        } catch (e: Exception) {
+            MissavLogger.logAndCopy("Fetch", "CloudflareKiller exception: ${e.javaClass.simpleName} - ${e.message}")
+        }
 
-        for (url in urlsToTry.distinct()) {
-            MissavLogger.logAndCopy("Fetch", "Đang thử Proxy URL: $url")
+        for (host in siteHosts.filterNot { it == mainUrl }) {
+            val url = absoluteUrl(path, host)
             try {
-                val response = app.get(url, headers = getBrowserHeaders(), timeout = 30)
-                
+                MissavLogger.logAndCopy("Fetch", "Thử mirror trực tiếp: $url")
+                val response = app.get(url, headers = getBrowserHeaders(), timeout = 12)
                 if (response.isSuccessful) {
-                    MissavLogger.logAndCopy("Fetch", "✅ Proxy Thành công (200 OK)")
-                    proxyList.find { url.contains(it.baseUrl) }?.let { workingProxy = it }
+                    MissavLogger.logAndCopy("Fetch", "Mirror OK: $host (HTTP ${response.code})")
                     return response
-                } else {
-                    MissavLogger.logAndCopy("Fetch", "❌ Proxy Lỗi HTTP Code: ${response.code} | server=${response.headers["server"] ?: "unknown"}")
                 }
+                MissavLogger.logAndCopy(
+                    "Fetch",
+                    "Mirror HTTP ${response.code} | host=$host | server=${response.headers["server"] ?: "unknown"}"
+                )
             } catch (e: Exception) {
-                MissavLogger.logAndCopy("Fetch", "⚠️ Proxy Exception: ${e.javaClass.simpleName} - ${e.message}")
+                MissavLogger.logAndCopy("Fetch", "Mirror exception $host: ${e.javaClass.simpleName} - ${e.message}")
             }
         }
         return null
@@ -107,21 +103,27 @@ class MissavProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         MissavLogger.logAndCopy("MainPage", "Loading page $page")
-        val response = fetchSmart("/new/page/$page") ?: return newHomePageResponse(emptyList())
-        
-        val document = response.document
-        val items = document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
-            val title = element.select("a.text-secondary, a.title, h2").text().trim()
-            val href = element.select("a").attr("href")
+
+        // Route thực tế hiện tại: /dm540/en/new?page=N.
+        // /new/page/N không phải route danh sách của MissAV.
+        val response = fetchSmart("/dm540/en/new?page=$page")
+            ?: return newHomePageResponse(emptyList())
+
+        val items = response.document.select(".thumbnail.group").mapNotNull { element: Element ->
+            val titleLink = element.selectFirst("a.text-secondary")
+            val title = titleLink?.text()?.trim().orEmpty()
+            val href = titleLink?.attr("href")?.takeIf { it.isNotBlank() }
+                ?: element.selectFirst("a[href]")?.attr("href").orEmpty()
             val safePoster = getSafePoster(element)
-            
+
             if (title.isNotBlank() && href.isNotBlank()) {
                 newMovieSearchResponse(name = title, url = href, type = TvType.Movie) {
                     this.posterUrl = safePoster
                 }
             } else null
-        }
-        
+        }.distinctBy { it.url }
+
+        MissavLogger.logAndCopy("MainPage", "Parsed ${items.size} videos from page $page")
         return newHomePageResponse(listOf(HomePageList("Mới cập nhật", items)), items.isNotEmpty())
     }
 
