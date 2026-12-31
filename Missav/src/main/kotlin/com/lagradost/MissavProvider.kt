@@ -3,7 +3,7 @@ package com.lagradost
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
-import com.lagradost.nicehttp.NiceResponse // ✅ ĐÃ THÊM IMPORT
+import com.lagradost.nicehttp.NiceResponse
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -21,6 +21,7 @@ class MissavProvider : MainAPI() {
         ProxyConfig("AllOrigins", "https://api.allorigins.win/raw?url=", ProxyType.PREFIX)
     )
     
+    // Khởi tạo CloudflareKiller để vượt challenge
     private val cfBypass = CloudflareKiller()
     private var workingProxy: ProxyConfig? = null
 
@@ -40,27 +41,51 @@ class MissavProvider : MainAPI() {
         }
     }
 
-    // ✅ FIX 1: Đổi kiểu trả về thành NiceResponse?
+    // --- CƠ CHẾ FETCH MỚI: ƯU TIÊN CF BYPASS ---
     private suspend fun fetchSmart(path: String): NiceResponse? {
+        val directUrl = if (path.startsWith("http")) path else "$mainUrl$path"
+
+        // 1. Thử trực tiếp kèm CloudflareKiller (Ưu tiên số 1)
+        try {
+            MissavLogger.logAndCopy("Fetch", "Đang thử Direct + CF Bypass: $directUrl")
+            // Không override User-Agent khi dùng cfBypass để tránh lệch cookie cf_clearance
+            val directRes = app.get(directUrl, interceptor = cfBypass, timeout = 30)
+            
+            if (directRes.isSuccessful) {
+                MissavLogger.logAndCopy("Fetch", "✅ Direct CF Bypass Thành công (200 OK)")
+                return directRes
+            }
+            
+            // Log chi tiết server và 150 ký tự đầu của body để debug
+            val serverHeader = directRes.headers["server"] ?: "unknown"
+            val bodySnippet = directRes.text.take(150).replace("\n", " ")
+            MissavLogger.logAndCopy(
+                "Fetch",
+                "❌ Direct CF Lỗi HTTP ${directRes.code} | server=$serverHeader | body=$bodySnippet"
+            )
+        } catch (e: Exception) {
+            MissavLogger.logAndCopy("Fetch", "⚠️ Direct CF Exception: ${e.javaClass.simpleName} - ${e.message}")
+        }
+
+        // 2. Fallback sang Worker / Proxy công cộng
         val urlsToTry = mutableListOf<String>()
         workingProxy?.let { urlsToTry.add(proxify(path, it)) }
         proxyList.forEach { urlsToTry.add(proxify(path, it)) }
-        urlsToTry.add(if (path.startsWith("http")) path else "$mainUrl$path")
 
         for (url in urlsToTry.distinct()) {
-            MissavLogger.logAndCopy("Fetch", "Đang thử URL: $url")
+            MissavLogger.logAndCopy("Fetch", "Đang thử Proxy URL: $url")
             try {
                 val response = app.get(url, headers = getBrowserHeaders(), timeout = 30)
                 
                 if (response.isSuccessful) {
-                    MissavLogger.logAndCopy("Fetch", "✅ Thành công (200 OK)")
+                    MissavLogger.logAndCopy("Fetch", "✅ Proxy Thành công (200 OK)")
                     proxyList.find { url.contains(it.baseUrl) }?.let { workingProxy = it }
                     return response
                 } else {
-                    MissavLogger.logAndCopy("Fetch", "❌ Lỗi HTTP Code: ${response.code}")
+                    MissavLogger.logAndCopy("Fetch", "❌ Proxy Lỗi HTTP Code: ${response.code} | server=${response.headers["server"] ?: "unknown"}")
                 }
             } catch (e: Exception) {
-                MissavLogger.logAndCopy("Fetch", "⚠️ Exception: ${e.javaClass.simpleName} - ${e.message}")
+                MissavLogger.logAndCopy("Fetch", "⚠️ Proxy Exception: ${e.javaClass.simpleName} - ${e.message}")
             }
         }
         return null
@@ -84,7 +109,6 @@ class MissavProvider : MainAPI() {
         MissavLogger.logAndCopy("MainPage", "Loading page $page")
         val response = fetchSmart("/new/page/$page") ?: return newHomePageResponse(emptyList())
         
-        // Giờ đây response.document đã được trình biên dịch hiểu rõ
         val document = response.document
         val items = document.select("div.grid.grid-cols-2 > div, div.video-list > div").mapNotNull { element: Element ->
             val title = element.select("a.text-secondary, a.title, h2").text().trim()
@@ -131,7 +155,6 @@ class MissavProvider : MainAPI() {
         return newMovieLoadResponse(name = title, url = url, type = TvType.Movie, dataUrl = decodeHashIfNeeded(document.html())) {
             this.posterUrl = safePoster
             this.plot = description
-            // ✅ FIX 2: Ép kiểu tường minh cho 'el' để tránh lỗi "Cannot infer type"
             this.tags = document.select("div.tags > a, span.badge").map { el: Element -> el.text() }
         }
     }
@@ -166,7 +189,6 @@ class MissavProvider : MainAPI() {
     }
 
     private fun extractAllVideoUrls(html: String): List<String> {
-        // ✅ FIX 3: Ép kiểu tường minh cho 'match' (MatchResult)
         return Regex("""(https?://[^"'\s]+\.(?:m3u8|mp4|ts|mpd|jpg|png)[^"'\s]*)""")
             .findAll(html)
             .map { match: MatchResult -> match.groupValues[1] }
