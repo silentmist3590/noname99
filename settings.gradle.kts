@@ -11,6 +11,7 @@ include(":Film1k")
 include(":LustFocus")
 include(":VLXX")
 include(":Missav")
+include(":Ikisoda")
 
 pluginManagement {
     repositories {
@@ -18,7 +19,7 @@ pluginManagement {
         maven("https://maven.aliyun.com/repository/public")
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/gradle-plugin")
-        
+
         google()
         mavenCentral()
         gradlePluginPortal()
@@ -33,7 +34,7 @@ dependencyResolutionManagement {
         // ⭐ Thêm Aliyun mirror để vượt lỗi 504
         maven("https://maven.aliyun.com/repository/public")
         maven("https://maven.aliyun.com/repository/google")
-        
+
         google()
         mavenCentral()
         maven("https://jitpack.io")
